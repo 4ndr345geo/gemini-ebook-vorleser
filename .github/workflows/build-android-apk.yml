@@ -8,6 +8,8 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Repository auschecken
@@ -34,7 +36,11 @@ jobs:
 
       - name: Capacitor Android-Projekt erzeugen
         run: |
-          APP_VERSION=$(node -p "require('./package.json').version")
+          APP_VERSION=$(node -e '
+            const v = String(require("./package.json").version || "1.2.1");
+            if (!/^\d+\.\d+\.\d+$/.test(v)) process.exit(1);
+            process.stdout.write(v);
+          ')
           echo "APP_VERSION=$APP_VERSION" >> $GITHUB_ENV
           npm install --legacy-peer-deps @capacitor/core@^8.0.0 @capacitor/cli@^8.0.0 @capacitor/android@^8.0.0
           cat << 'EOF' > capacitor.config.json

@@ -5,8 +5,39 @@ const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
 const MAX_ZIP_ENTRIES = 1500;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 const MAX_TOTAL_TEXT_CHARS = 15_000_000;
+const MAX_DOM_DEPTH = 64;
+const MAX_BLOCKS_PER_CHAPTER = 5000;
 
 const SAFE_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function readSafeImageDataUrl(
+  file: JSZip.JSZipObject,
+  mime: string
+): Promise<string | undefined> {
+  const internalMeta = (file as unknown as { _data?: { uncompressedSize?: number } })._data;
+  if (
+    internalMeta &&
+    typeof internalMeta.uncompressedSize === 'number' &&
+    internalMeta.uncompressedSize > MAX_IMAGE_BYTES
+  ) {
+    return undefined;
+  }
+  const bytes = await file.async('uint8array');
+  if (bytes.byteLength > MAX_IMAGE_BYTES) {
+    return undefined;
+  }
+  const candidate = `data:${mime};base64,${uint8ToBase64(bytes)}`;
+  return isSafeImageSrc(candidate) ? candidate : undefined;
+}
 
 const ARCHIVAL_PALETTES: CoverPalette[] = [
   { bg: '#2C2623', ink: '#F5F0E8', accent: '#B45309' },
@@ -65,6 +96,14 @@ function resolvePath(baseDir: string, relativePath: string): string {
     }
   }
   return resolved.join('/');
+}
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 function getSafeImageMimeType(filename: string, declaredMime?: string): string | null {
@@ -137,7 +176,10 @@ async function extractBlocksFromHtml(
   const blocks: BookBlock[] = [];
   let detectedTitle: string | undefined;
 
-  const processNode = async (el: Element) => {
+  const processNode = async (el: Element, depth = 0) => {
+    if (depth > MAX_DOM_DEPTH || blocks.length >= MAX_BLOCKS_PER_CHAPTER) {
+      return;
+    }
     const tag = el.tagName.toLowerCase();
     if (
       tag === 'script' ||
@@ -187,21 +229,17 @@ async function extractBlocksFromHtml(
       const src = el.getAttribute('src');
       if (src && zip) {
         const fullPath = resolvePath(chapterDir, src);
-        const file = zip.file(fullPath) ?? zip.file(decodeURIComponent(fullPath));
+        const file = zip.file(fullPath) ?? zip.file(safeDecodeURIComponent(fullPath));
         const mime = getSafeImageMimeType(fullPath);
         if (file && mime) {
-          const bytes = await file.async('uint8array');
-          if (bytes.byteLength <= MAX_IMAGE_BYTES) {
-            const base64 = await file.async('base64');
-            const dataUrl = `data:${mime};base64,${base64}`;
-            if (isSafeImageSrc(dataUrl)) {
-              blocks.push({
-                type: 'image',
-                segments: [],
-                imageUrl: dataUrl,
-                caption: stripControlChars(el.getAttribute('alt') || '') || undefined,
-              });
-            }
+          const dataUrl = await readSafeImageDataUrl(file, mime);
+          if (dataUrl) {
+            blocks.push({
+              type: 'image',
+              segments: [],
+              imageUrl: dataUrl,
+              caption: stripControlChars(el.getAttribute('alt') || '') || undefined,
+            });
           }
         }
       }
@@ -211,7 +249,7 @@ async function extractBlocksFromHtml(
     if (tag === 'p' || tag === 'li' || tag === 'pre') {
       const img = el.querySelector('img');
       if (img && el.textContent?.trim() === '') {
-        await processNode(img);
+        await processNode(img, depth + 1);
         return;
       }
       const segments = extractInlineSegments(el);
@@ -233,14 +271,14 @@ async function extractBlocksFromHtml(
       }
     } else {
       for (const child of childEls) {
-        await processNode(child);
+        await processNode(child, depth + 1);
       }
     }
   };
 
   if (body) {
     for (const child of Array.from(body.children)) {
-      await processNode(child);
+      await processNode(child, 0);
     }
   }
 
@@ -507,17 +545,10 @@ async function parseEpubFile(file: File): Promise<Book> {
   if (coverItemId && manifest.has(coverItemId)) {
     const coverInfo = manifest.get(coverItemId)!;
     const coverPath = resolvePath(opfDir, coverInfo.href);
-    const coverFile = zip.file(coverPath) ?? zip.file(decodeURIComponent(coverPath));
+    const coverFile = zip.file(coverPath) ?? zip.file(safeDecodeURIComponent(coverPath));
     const safeMime = getSafeImageMimeType(coverPath, coverInfo.mediaType);
     if (coverFile && safeMime) {
-      const bytes = await coverFile.async('uint8array');
-      if (bytes.byteLength <= MAX_IMAGE_BYTES) {
-        const base64 = await coverFile.async('base64');
-        const candidate = `data:${safeMime};base64,${base64}`;
-        if (isSafeImageSrc(candidate)) {
-          coverUrl = candidate;
-        }
-      }
+      coverUrl = await readSafeImageDataUrl(coverFile, safeMime);
     }
   }
 
@@ -569,7 +600,7 @@ async function parseEpubFile(file: File): Promise<Book> {
 
     const chapterPath = resolvePath(opfDir, item.href);
     const chapterDir = chapterPath.includes('/') ? chapterPath.slice(0, chapterPath.lastIndexOf('/')) : '';
-    const chapterFile = zip.file(chapterPath) ?? zip.file(decodeURIComponent(chapterPath));
+    const chapterFile = zip.file(chapterPath) ?? zip.file(safeDecodeURIComponent(chapterPath));
     if (!chapterFile) continue;
 
     const html = await chapterFile.async('string');

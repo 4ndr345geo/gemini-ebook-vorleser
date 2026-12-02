@@ -93,11 +93,20 @@ export async function getAllBooks(): Promise<Book[]> {
     const store = tx.objectStore('books');
     const req = store.getAll();
     req.onsuccess = () => {
-      const books = (req.result as Book[]).sort((a, b) => {
-        const aTime = a.lastReadAt ?? a.addedAt;
-        const bTime = b.lastReadAt ?? b.addedAt;
-        return bTime - aTime;
-      });
+      const raw = Array.isArray(req.result) ? req.result : [];
+      const books = (raw as Book[])
+        .filter(
+          (b) =>
+            b &&
+            typeof b.id === 'string' &&
+            typeof b.title === 'string' &&
+            Array.isArray(b.chapters)
+        )
+        .sort((a, b) => {
+          const aTime = a.lastReadAt ?? a.addedAt;
+          const bTime = b.lastReadAt ?? b.addedAt;
+          return bTime - aTime;
+        });
       resolve(books);
     };
     req.onerror = () => reject(req.error);
@@ -146,7 +155,13 @@ export async function getAllBookmarks(): Promise<Bookmark[]> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction('bookmarks', 'readonly');
     const req = tx.objectStore('bookmarks').getAll();
-    req.onsuccess = () => resolve((req.result as Bookmark[]).sort((a, b) => b.createdAt - a.createdAt));
+    req.onsuccess = () => {
+      const raw = Array.isArray(req.result) ? req.result : [];
+      const items = (raw as Bookmark[])
+        .filter((bm) => bm && typeof bm.id === 'string' && typeof bm.bookId === 'string')
+        .sort((a, b) => b.createdAt - a.createdAt);
+      resolve(items);
+    };
     req.onerror = () => reject(req.error);
   });
 }
@@ -176,7 +191,19 @@ export async function getAllAnnotations(): Promise<Annotation[]> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction('annotations', 'readonly');
     const req = tx.objectStore('annotations').getAll();
-    req.onsuccess = () => resolve((req.result as Annotation[]).sort((a, b) => b.createdAt - a.createdAt));
+    req.onsuccess = () => {
+      const raw = Array.isArray(req.result) ? req.result : [];
+      const items = (raw as Annotation[])
+        .filter(
+          (a) =>
+            a &&
+            typeof a.id === 'string' &&
+            typeof a.bookId === 'string' &&
+            typeof a.text === 'string'
+        )
+        .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+      resolve(items);
+    };
     req.onerror = () => reject(req.error);
   });
 }
