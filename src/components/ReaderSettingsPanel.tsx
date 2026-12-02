@@ -6,6 +6,7 @@ import type {
   ReaderSettings,
   ReaderTheme,
 } from '../types/ebook';
+import { APP_NAME, APP_VERSION } from '../version';
 
 interface ReaderSettingsPanelProps {
   settings: ReaderSettings;
@@ -249,6 +250,11 @@ export function ReaderSettingsPanel({ settings, onChange, onClose }: ReaderSetti
               {settings.dropCaps ? 'Ein' : 'Aus'}
             </button>
           </div>
+        </div>
+
+        <div className={`mt-5 border-t pt-3 flex items-center justify-between text-[11px] ${borderLine} ${subLabel}`}>
+          <span>{APP_NAME}</span>
+          <span className="font-mono-num">Version {APP_VERSION}</span>
         </div>
       </div>
     </>

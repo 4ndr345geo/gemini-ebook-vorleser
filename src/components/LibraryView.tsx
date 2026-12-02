@@ -174,6 +174,12 @@ export function LibraryView({
       {/* SECTION: BIBLIOTHEK */}
       {section === 'bibliothek' && (
         <>
+          <div className="mb-8 flex flex-wrap items-center justify-between gap-2 border-b border-[#EBE6DF] pb-3 text-xs text-[#78716C]">
+            <span>Persönliche Lesebibliothek</span>
+            <span className="font-mono-num">
+              Version {APP_VERSION} · {books.length} {books.length === 1 ? 'Ausgabe' : 'Ausgaben'}
+            </span>
+          </div>
           {/* Featured Reading Spotlight */}
           {featuredBook && (
             <section aria-label="Aktuelle Lektüre" className="pb-12 border-b border-[#E5DEC9]">
