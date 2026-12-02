@@ -1,0 +1,68 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v4
+
+      - name: Node.js einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Java JDK 21 einrichten
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Abhängigkeiten installieren & Web-App bauen
+        run: |
+          npm install
+          npm run build
+
+      - name: Capacitor Android-Projekt erzeugen
+        run: |
+          APP_VERSION=$(node -p "require('./package.json').version")
+          echo "APP_VERSION=$APP_VERSION" >> $GITHUB_ENV
+          npm install @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
+          npx cap init "Folio" "de.folio.ebookleser" --web-dir dist
+          npx cap add android
+          npx cap sync android
+
+      - name: App-Version in Android Gradle setzen
+        run: |
+          node -e '
+            const fs = require("fs");
+            const file = "android/app/build.gradle";
+            let content = fs.readFileSync(file, "utf8");
+            const ver = process.env.APP_VERSION || "1.2.0";
+            content = content.replace(/versionName\s+"[^"]*"/, `versionName "${ver}"`);
+            fs.writeFileSync(file, content);
+          '
+
+      - name: Android Debug-APK bauen
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: APK umbenennen & als Download bereitstellen
+        run: |
+          mkdir -p release-apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release-apk/Folio-EBook-Leser-v${APP_VERSION}.apk"
+
+      - name: APK-Artefakt hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: Folio-EBook-Leser-APK
+          path: release-apk/*.apk
+          retention-days: 30

@@ -20,9 +20,17 @@ git remote add origin https://github.com/4ndr345geo/gemini-ebook-leser.git
 git push -u origin main
 ```
 
-## Als native Android-APK verpacken (optional mit Capacitor)
+## Automatische Android-APK über GitHub Actions
 
-Falls Sie zusätzlich zur direkten PWA-Installation eine eigenständige `.apk`-Datei für Android Studio erzeugen möchten:
+Sobald der Sourcecode im GitHub-Repository liegt, baut der Workflow `.github/workflows/build-android-apk.yml` automatisch eine fertige Android-`.apk`-Datei:
+
+1. Öffnen Sie auf GitHub Ihr Repository und klicken Sie oben auf den Tab **Actions**.
+2. Wählen Sie den obersten Workflow-Lauf **Build Android APK** (falls nötig, über **Run workflow** starten).
+3. Laden Sie ganz unten unter **Artifacts** die Datei **Folio-EBook-Leser-APK** herunter, entpacken Sie die ZIP-Datei auf Ihrem Android-Gerät und installieren Sie die `.apk`.
+
+## Als native Android-APK lokal verpacken (optional mit Capacitor)
+
+Falls Sie die `.apk`-Datei lokal mit Android Studio erzeugen möchten:
 
 ```bash
 npm install
