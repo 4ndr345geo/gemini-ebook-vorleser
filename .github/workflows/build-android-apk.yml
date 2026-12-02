@@ -24,30 +24,48 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Android SDK einrichten
+        uses: android-actions/setup-android@v3
+
       - name: Abhängigkeiten installieren & Web-App bauen
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
 
       - name: Capacitor Android-Projekt erzeugen
         run: |
           APP_VERSION=$(node -p "require('./package.json').version")
           echo "APP_VERSION=$APP_VERSION" >> $GITHUB_ENV
-          npm install @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
-          npx cap init "Folio" "de.folio.ebookleser" --web-dir dist
+          npm install --legacy-peer-deps @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "de.folio.ebookleser",
+            "appName": "Folio",
+            "webDir": "dist"
+          }
+          EOF
           npx cap add android
           npx cap sync android
 
-      - name: App-Version in Android Gradle setzen
+      - name: App-Version und App-Icon für Android setzen
         run: |
           node -e '
             const fs = require("fs");
             const file = "android/app/build.gradle";
             let content = fs.readFileSync(file, "utf8");
-            const ver = process.env.APP_VERSION || "1.2.0";
+            const ver = process.env.APP_VERSION || "1.2.1";
+            const parts = ver.split(".").map((n) => parseInt(n, 10) || 0);
+            const code = (parts[0] || 1) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
             content = content.replace(/versionName\s+"[^"]*"/, `versionName "${ver}"`);
+            content = content.replace(/versionCode\s+\d+/, `versionCode ${code}`);
             fs.writeFileSync(file, content);
           '
+          for dir in android/app/src/main/res/mipmap-*; do
+            if [ -d "$dir" ] && [ -f "public/pwa-512x512.png" ]; then
+              cp public/pwa-512x512.png "$dir/ic_launcher.png"
+              cp public/pwa-512x512.png "$dir/ic_launcher_round.png"
+            fi
+          done
 
       - name: Android Debug-APK bauen
         working-directory: android

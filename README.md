@@ -33,9 +33,9 @@ Sobald der Sourcecode im GitHub-Repository liegt, baut der Workflow `.github/wor
 Falls Sie die `.apk`-Datei lokal mit Android Studio erzeugen möchten:
 
 ```bash
-npm install
+npm install --legacy-peer-deps
 npm run build
-npm install @capacitor/core @capacitor/cli @capacitor/android
+npm install --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
 npx cap init "Folio" "de.folio.ebookleser" --web-dir dist
 npx cap add android
 npx cap sync android
