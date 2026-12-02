@@ -1,0 +1,6 @@
+{
+  "name": "Folio — EBook-Leser",
+  "description": "Ein ruhiger, typografischer EBook-Leser für EPUB-, Text- und Markdown-Bücher mit Papiermodi, Lesezeichen und Randnotizen.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

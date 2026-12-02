@@ -1,11 +1,35 @@
-<div align="center">
+# Folio — EBook-Leser (v1.2.0)
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Offlinefähiger EBook-Leser für **EPUB**, **TXT**, **Markdown** und **HTML** mit konfigurierbarer Typografie, Papiermodi, Lesezeichen, Markierungen, Randnotizen und mehrstimmiger Vorlesefunktion mit einstellbarer Dauer.
 
-  <h1>Built with AI Studio</h2>
+## Funktionen
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- **Bibliothek & Import**: Lokale Speicherung über IndexedDB, Drag-and-Drop-Import für `.epub`, `.txt`, `.md` und `.html`.
+- **Typografie & Papiermodi**: Auswahl aus *Source Serif*, *Lora*, *Garamond* und *Grotesk*, stufenlose Schriftgröße (`13–30 px`), Zeilenabstand, Spaltenbreite, Initialen sowie die Papiermodi *Büttenpapier*, *Alabaster* und *Nachtausgabe*.
+- **Vorlesen (Text-to-Speech)**: Auswahl aus allen installierten System- und Android-Stimmen sowie Stimmprofilen (*Klar & Neutral*, *Tief & Ruhig*, *Hell & Lebhaft*, *Warm & Getragen*), anpassbares Sprechtempo (`0.75×–1.6×`) und einstellbare Vorlesedauer (`5–180 Min.` Timer oder unbegrenzt).
+- **Android-App (PWA)**: Installierbar über Google Chrome auf Android („Als Android-App installieren“) inklusive Offline-Service-Worker.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Sourcecode auf GitHub veröffentlichen
 
-</div>
+```bash
+git init
+git add .
+git commit -m "Folio EBook-Leser v1.2.0"
+git branch -M main
+git remote add origin https://github.com/4ndr345geo/gemini-ebook-leser.git
+git push -u origin main
+```
+
+## Als native Android-APK verpacken (optional mit Capacitor)
+
+Falls Sie zusätzlich zur direkten PWA-Installation eine eigenständige `.apk`-Datei für Android Studio erzeugen möchten:
+
+```bash
+npm install
+npm run build
+npm install @capacitor/core @capacitor/cli @capacitor/android
+npx cap init "Folio" "de.folio.ebookleser" --web-dir dist
+npx cap add android
+npx cap sync android
+npx cap open android
+```
