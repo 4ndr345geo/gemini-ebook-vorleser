@@ -17,7 +17,6 @@ import java.io.File
 import java.io.StringReader
 import java.net.URLDecoder
 import java.util.UUID
-import java.util.zip.ZipInputStream
 
 object EpubImporter {
     private const val MAX_UPLOAD_BYTES = 50L * 1024 * 1024 // 50 MB
@@ -157,36 +156,42 @@ object EpubImporter {
         var entryCount = 0
         var totalUncompressedBytes = 0L
 
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            ZipInputStream(stream).use { zis ->
-                while (true) {
-                    val entry = zis.nextEntry ?: break
+        // Zentralverzeichnis statt ZipInputStream: Streaming-Zips (Data Descriptors an
+        // gespeicherten Eintraegen) bringen ZipInputStream aus dem Tritt, sodass spaete
+        // Eintraege wie META-INF/container.xml nie gelesen werden.
+        val tmp = File.createTempFile("epub-import", ".zip", context.cacheDir)
+        try {
+            (context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("EPUB-Archiv konnte nicht gelesen werden.")).use { input ->
+                tmp.outputStream().use { input.copyTo(it) }
+            }
+            java.util.zip.ZipFile(tmp).use { zf ->
+                for (entry in zf.entries()) {
                     entryCount++
                     if (entryCount > MAX_ZIP_ENTRIES) {
                         throw IllegalArgumentException("Die EPUB-Datei überschreitet die maximale Anzahl interner Einträge.")
                     }
-                    if (!entry.isDirectory) {
-                        val safeName = resolvePath("", entry.name)
-                        if (safeName.isNotEmpty() && !isSkippableBinaryEntry(safeName)) {
-                            val remainingBudget = (MAX_TOTAL_UNCOMPRESSED_BYTES - totalUncompressedBytes)
-                                .coerceAtMost(MAX_ENTRY_BYTES.toLong())
-                                .toInt()
-                            if (remainingBudget <= 0) {
-                                throw IllegalArgumentException("Die entpackte EPUB-Datei überschreitet das Speicherlimit von 48 MB.")
-                            }
-                            val data = readZipEntryBounded(zis, remainingBudget)
-                                ?: throw IllegalArgumentException("Ein EPUB-Eintrag überschreitet das Speicherlimit.")
-                            totalUncompressedBytes += data.size
-                            if (totalUncompressedBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
-                                throw IllegalArgumentException("Die entpackte EPUB-Datei überschreitet das Speicherlimit von 48 MB.")
-                            }
-                            entries[safeName] = data
-                        }
+                    if (entry.isDirectory) continue
+                    val safeName = resolvePath("", entry.name)
+                    if (safeName.isEmpty() || isSkippableBinaryEntry(safeName)) continue
+                    val remainingBudget = (MAX_TOTAL_UNCOMPRESSED_BYTES - totalUncompressedBytes)
+                        .coerceAtMost(MAX_ENTRY_BYTES.toLong())
+                        .toInt()
+                    if (remainingBudget <= 0) {
+                        throw IllegalArgumentException("Die entpackte EPUB-Datei überschreitet das Speicherlimit von 48 MB.")
                     }
-                    zis.closeEntry()
+                    val data = zf.getInputStream(entry).use { readBounded(it, remainingBudget) }
+                        ?: throw IllegalArgumentException("Ein EPUB-Eintrag überschreitet das Speicherlimit.")
+                    totalUncompressedBytes += data.size
+                    if (totalUncompressedBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+                        throw IllegalArgumentException("Die entpackte EPUB-Datei überschreitet das Speicherlimit von 48 MB.")
+                    }
+                    entries[safeName] = data
                 }
             }
-        } ?: throw IllegalStateException("EPUB-Archiv konnte nicht gelesen werden.")
+        } finally {
+            tmp.delete()
+        }
 
         val containerBytes = entries["META-INF/container.xml"]
             ?: throw IllegalArgumentException("Ungültige EPUB-Datei: container.xml fehlt.")
@@ -282,7 +287,7 @@ object EpubImporter {
         )
     }
 
-    private fun readZipEntryBounded(zis: ZipInputStream, maxBytes: Int): ByteArray? {
+    private fun readBounded(zis: java.io.InputStream, maxBytes: Int): ByteArray? {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(8192)
         var total = 0
