@@ -1,6 +1,7 @@
 package de.folio.ebookleser.data
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.Html
@@ -14,6 +15,7 @@ import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.StringReader
+import java.net.URLDecoder
 import java.util.UUID
 import java.util.zip.ZipInputStream
 
@@ -21,7 +23,10 @@ object EpubImporter {
     private const val MAX_UPLOAD_BYTES = 50L * 1024 * 1024 // 50 MB
     private const val MAX_ZIP_ENTRIES = 1500
     private const val MAX_ENTRY_BYTES = 8 * 1024 * 1024 // 8 MB per archive entry
+    private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 48L * 1024 * 1024 // 48 MB cumulative uncompressed cap
     private const val MAX_COVER_BYTES = 4 * 1024 * 1024 // 4 MB
+    private const val MAX_COVER_DIMENSION_PX = 4096
+    private const val MAX_CHAPTER_HTML_CHARS = 2_000_000
     private const val MAX_TOTAL_TEXT_CHARS = 15_000_000
 
     fun importFromUri(context: Context, uri: Uri): Book {
@@ -107,9 +112,14 @@ object EpubImporter {
         return input.replace(Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]"), "")
     }
 
+    private fun safePercentDecode(value: String): String {
+        return runCatching { URLDecoder.decode(value.replace("+", "%2B"), "UTF-8") }.getOrDefault(value)
+    }
+
     private fun resolvePath(baseDir: String, relativePath: String): String {
         val cleanRel = stripControlChars(relativePath).substringBefore('#').substringBefore('?')
-        val combined = if (baseDir.isBlank()) cleanRel.trimStart('/') else "$baseDir/$cleanRel"
+        val decodedRel = safePercentDecode(cleanRel)
+        val combined = if (baseDir.isBlank()) decodedRel.trimStart('/') else "$baseDir/$decodedRel"
         val resolved = mutableListOf<String>()
         for (part in combined.split('/')) {
             when {
@@ -127,9 +137,25 @@ object EpubImporter {
         }
     }
 
+    private fun isSkippableBinaryEntry(safeName: String): Boolean {
+        val ext = safeName.substringAfterLast('.', "").lowercase()
+        return ext in setOf("ttf", "otf", "woff", "woff2", "eot", "mp3", "mp4", "m4a", "wav", "ogg", "webm", "pdf")
+    }
+
+    private fun isValidDecodedRasterImage(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty() || bytes.size > MAX_COVER_BYTES) return false
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        val mime = opts.outMimeType?.lowercase().orEmpty()
+        return opts.outWidth in 1..MAX_COVER_DIMENSION_PX &&
+            opts.outHeight in 1..MAX_COVER_DIMENSION_PX &&
+            mime in setOf("image/jpeg", "image/png", "image/gif", "image/webp")
+    }
+
     private fun importEpub(context: Context, uri: Uri, fileName: String): Book {
         val entries = LinkedHashMap<String, ByteArray>()
         var entryCount = 0
+        var totalUncompressedBytes = 0L
 
         context.contentResolver.openInputStream(uri)?.use { stream ->
             ZipInputStream(stream).use { zis ->
@@ -141,11 +167,20 @@ object EpubImporter {
                     }
                     if (!entry.isDirectory) {
                         val safeName = resolvePath("", entry.name)
-                        if (safeName.isNotEmpty()) {
-                            val data = readZipEntryBounded(zis, MAX_ENTRY_BYTES)
-                            if (data != null) {
-                                entries[safeName] = data
+                        if (safeName.isNotEmpty() && !isSkippableBinaryEntry(safeName)) {
+                            val remainingBudget = (MAX_TOTAL_UNCOMPRESSED_BYTES - totalUncompressedBytes)
+                                .coerceAtMost(MAX_ENTRY_BYTES.toLong())
+                                .toInt()
+                            if (remainingBudget <= 0) {
+                                throw IllegalArgumentException("Die entpackte EPUB-Datei überschreitet das Speicherlimit von 48 MB.")
                             }
+                            val data = readZipEntryBounded(zis, remainingBudget)
+                                ?: throw IllegalArgumentException("Ein EPUB-Eintrag überschreitet das Speicherlimit.")
+                            totalUncompressedBytes += data.size
+                            if (totalUncompressedBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+                                throw IllegalArgumentException("Die entpackte EPUB-Datei überschreitet das Speicherlimit von 48 MB.")
+                            }
+                            entries[safeName] = data
                         }
                     }
                     zis.closeEntry()
@@ -173,7 +208,7 @@ object EpubImporter {
             else -> "Deutsch"
         }
 
-        // Optional cover extraction (raster images only)
+        // Optional cover extraction (validated raster images only, confined inside filesDir/covers)
         var savedCoverPath: String? = null
         val coverItem = opf.coverId?.let { opf.manifest[it] }
             ?: opf.manifest.values.firstOrNull {
@@ -182,7 +217,7 @@ object EpubImporter {
         if (coverItem != null && isAllowedRasterImage(coverItem.href, coverItem.mediaType)) {
             val coverPath = resolvePath(opfDir, coverItem.href)
             val coverBytes = entries[coverPath]
-            if (coverBytes != null && coverBytes.size <= MAX_COVER_BYTES) {
+            if (coverBytes != null && isValidDecodedRasterImage(coverBytes)) {
                 val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
                 val coverFile = File(coversDir, "cover-${UUID.randomUUID()}.img")
                 coverFile.writeBytes(coverBytes)
@@ -268,9 +303,16 @@ object EpubImporter {
         return ext in setOf("jpg", "jpeg", "png", "gif", "webp")
     }
 
+    private fun newSafeXmlPullParser(): XmlPullParser {
+        val factory = XmlPullParserFactory.newInstance().apply {
+            isNamespaceAware = true
+            runCatching { setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
+        }
+        return factory.newPullParser()
+    }
+
     private fun parseOpfPath(containerXml: String): String? {
-        val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }
-        val parser = factory.newPullParser()
+        val parser = newSafeXmlPullParser()
         parser.setInput(StringReader(containerXml))
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
@@ -295,8 +337,7 @@ object EpubImporter {
     )
 
     private fun parseOpf(opfXml: String): ParsedOpf {
-        val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }
-        val parser = factory.newPullParser()
+        val parser = newSafeXmlPullParser()
         parser.setInput(StringReader(opfXml))
 
         var title: String? = null
@@ -369,41 +410,121 @@ object EpubImporter {
             .trim()
     }
 
-    private fun extractBlocksFromHtml(rawHtml: String): HtmlParseResult {
-        val cleaned = rawHtml
-            .replace(Regex("(?is)<(script|style|nav|iframe|object|embed)[^>]*>.*?</\\1>"), " ")
-            .replace(Regex("(?is)<(hr)\\b[^>]*/?>"), "\n@@FOLIO_SEP@@\n")
+    private fun stripDangerousContainers(html: String): String {
+        val blockedTags = setOf("script", "style", "nav", "iframe", "object", "embed", "svg", "noscript")
+        val out = StringBuilder(html.length)
+        var i = 0
+        var activeBlockedTag: String? = null
+        var blockedDepth = 0
 
-        val blocks = mutableListOf<BookBlock>()
-        var detectedTitle: String? = null
+        while (i < html.length) {
+            if (html[i] == '<') {
+                val closeBracket = html.indexOf('>', i + 1)
+                if (closeBracket == -1) break
 
-        val blockRegex = Regex("(?is)<(h1|h2|h3|h4|blockquote|p|li|div)[^>]*>(.*?)</\\1>")
-        val matches = blockRegex.findAll(cleaned).toList()
+                val tagBody = html.substring(i + 1, closeBracket).trim()
+                val isClosing = tagBody.startsWith("/")
+                val tagName = tagBody.removePrefix("/")
+                    .takeWhile { it.isLetterOrDigit() }
+                    .lowercase()
 
-        if (matches.isNotEmpty()) {
-            for (match in matches) {
-                val tag = match.groupValues[1].lowercase()
-                val inner = match.groupValues[2]
-                if (tag == "div" && inner.contains("<p", ignoreCase = true)) continue
-
-                val text = stripControlChars(stripHtmlTags(inner))
-                if (text.isEmpty()) continue
-                if (text == "@@FOLIO_SEP@@") {
-                    blocks.add(BookBlock(BlockType.SEPARATOR, "* * *"))
+                if (activeBlockedTag != null) {
+                    if (tagName == activeBlockedTag) {
+                        if (isClosing) {
+                            blockedDepth--
+                            if (blockedDepth <= 0) {
+                                activeBlockedTag = null
+                                blockedDepth = 0
+                            }
+                        } else if (!tagBody.endsWith("/")) {
+                            blockedDepth++
+                        }
+                    }
+                    i = closeBracket + 1
                     continue
                 }
 
-                when (tag) {
-                    "h1", "h2" -> {
-                        if (detectedTitle == null) detectedTitle = text
-                        blocks.add(BookBlock(BlockType.HEADING, text))
+                if (!isClosing && tagName in blockedTags) {
+                    if (!tagBody.endsWith("/")) {
+                        activeBlockedTag = tagName
+                        blockedDepth = 1
                     }
-                    "h3", "h4" -> blocks.add(BookBlock(BlockType.SUBHEADING, text))
-                    "blockquote" -> blocks.add(BookBlock(BlockType.QUOTE, text, italic = true))
-                    else -> blocks.add(BookBlock(BlockType.PARAGRAPH, text))
+                    i = closeBracket + 1
+                    continue
                 }
-                if (blocks.size >= 5000) break
+
+                if (!isClosing && tagName == "hr") {
+                    out.append("<p>@@FOLIO_SEP@@</p>")
+                    i = closeBracket + 1
+                    continue
+                }
+
+                out.append(html, i, closeBracket + 1)
+                i = closeBracket + 1
+            } else {
+                if (activeBlockedTag == null) {
+                    out.append(html[i])
+                }
+                i++
             }
+        }
+        return out.toString()
+    }
+
+    private fun extractBlocksFromHtml(rawHtml: String): HtmlParseResult {
+        val bounded = rawHtml.take(MAX_CHAPTER_HTML_CHARS)
+        val cleaned = stripDangerousContainers(bounded)
+        val blocks = mutableListOf<BookBlock>()
+        var detectedTitle: String? = null
+
+        val targetTags = setOf("h1", "h2", "h3", "h4", "blockquote", "p", "li")
+        var pos = 0
+
+        while (pos < cleaned.length && blocks.size < 5000) {
+            val openIdx = cleaned.indexOf('<', pos)
+            if (openIdx == -1) break
+            val openEnd = cleaned.indexOf('>', openIdx + 1)
+            if (openEnd == -1) break
+
+            val tagHeader = cleaned.substring(openIdx + 1, openEnd).trim()
+            if (tagHeader.startsWith("/") || tagHeader.endsWith("/")) {
+                pos = openEnd + 1
+                continue
+            }
+
+            val tagName = tagHeader.takeWhile { it.isLetterOrDigit() }.lowercase()
+            if (tagName !in targetTags) {
+                pos = openEnd + 1
+                continue
+            }
+
+            val closeMarker = "</$tagName"
+            val closeIdx = cleaned.indexOf(closeMarker, openEnd + 1, ignoreCase = true)
+            if (closeIdx == -1) {
+                pos = openEnd + 1
+                continue
+            }
+            val closeEnd = cleaned.indexOf('>', closeIdx + closeMarker.length)
+            if (closeEnd == -1) break
+
+            val inner = cleaned.substring(openEnd + 1, closeIdx)
+            val text = stripControlChars(stripHtmlTags(inner))
+            if (text.isNotEmpty()) {
+                if (text == "@@FOLIO_SEP@@") {
+                    blocks.add(BookBlock(BlockType.SEPARATOR, "* * *"))
+                } else {
+                    when (tagName) {
+                        "h1", "h2" -> {
+                            if (detectedTitle == null) detectedTitle = text
+                            blocks.add(BookBlock(BlockType.HEADING, text))
+                        }
+                        "h3", "h4" -> blocks.add(BookBlock(BlockType.SUBHEADING, text))
+                        "blockquote" -> blocks.add(BookBlock(BlockType.QUOTE, text, italic = true))
+                        else -> blocks.add(BookBlock(BlockType.PARAGRAPH, text))
+                    }
+                }
+            }
+            pos = closeEnd + 1
         }
 
         if (blocks.isEmpty()) {
@@ -419,6 +540,7 @@ object EpubImporter {
                         blocks.add(BookBlock(BlockType.PARAGRAPH, trimmed))
                     }
                 }
+                if (blocks.size >= 5000) return@forEach
             }
         }
 

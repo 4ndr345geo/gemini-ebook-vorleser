@@ -44,7 +44,10 @@ class MainActivity : ComponentActivity() {
         speechController = NativeSpeechController(this)
 
         if (intent?.action == Intent.ACTION_VIEW) {
-            incomingBookUri = intent.data
+            val uri = intent.data
+            if (uri != null && uri.scheme in setOf("content", "file")) {
+                incomingBookUri = uri
+            }
         }
 
         setContent {
@@ -211,6 +214,7 @@ class MainActivity : ComponentActivity() {
                             scope.launch(Dispatchers.IO) { repository.saveBooks(updatedList) }
                         },
                         onDeleteBook = { id ->
+                            val removedBook = books.firstOrNull { it.id == id }
                             val nextBooks = books.filterNot { it.id == id }
                             val nextBookmarks = bookmarks.filterNot { it.bookId == id }
                             val nextAnnotations = annotations.filterNot { it.bookId == id }
@@ -218,6 +222,7 @@ class MainActivity : ComponentActivity() {
                             bookmarks = nextBookmarks
                             annotations = nextAnnotations
                             scope.launch(Dispatchers.IO) {
+                                repository.deleteCoverFileIfConfined(removedBook?.coverFilePath)
                                 repository.saveBooks(nextBooks)
                                 repository.saveBookmarks(nextBookmarks)
                                 repository.saveAnnotations(nextAnnotations)
@@ -242,7 +247,10 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == Intent.ACTION_VIEW) {
-            incomingBookUri = intent.data
+            val uri = intent.data
+            if (uri != null && uri.scheme in setOf("content", "file")) {
+                incomingBookUri = uri
+            }
         }
     }
 

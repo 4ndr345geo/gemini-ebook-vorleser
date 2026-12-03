@@ -20,9 +20,44 @@ import java.io.File
 class LibraryRepository(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("folio_reader_prefs", Context.MODE_PRIVATE)
+    private val coversDir = File(appContext.filesDir, "covers")
     private val booksFile = File(appContext.filesDir, "books_v1.json")
     private val bookmarksFile = File(appContext.filesDir, "bookmarks_v1.json")
     private val annotationsFile = File(appContext.filesDir, "annotations_v1.json")
+
+    companion object {
+        private const val MAX_PERSISTED_JSON_BYTES = 32L * 1024 * 1024 // 32 MB
+    }
+
+    private fun isConfinedCoverPath(path: String?): Boolean {
+        if (path.isNullOrBlank()) return false
+        return runCatching {
+            val base = coversDir.canonicalPath + File.separator
+            val target = File(path).canonicalPath
+            target.startsWith(base)
+        }.getOrDefault(false)
+    }
+
+    fun deleteCoverFileIfConfined(path: String?) {
+        if (!isConfinedCoverPath(path)) return
+        runCatching { File(path!!).delete() }
+    }
+
+    private fun readBoundedJsonText(file: File): String? {
+        if (!file.exists() || file.length() > MAX_PERSISTED_JSON_BYTES) return null
+        return file.readText(Charsets.UTF_8)
+    }
+
+    private fun writeAtomicText(target: File, content: String) {
+        val parent = target.parentFile ?: appContext.filesDir
+        if (!parent.exists()) parent.mkdirs()
+        val tmp = File(parent, "${target.name}.tmp")
+        tmp.writeText(content, Charsets.UTF_8)
+        if (!tmp.renameTo(target)) {
+            target.writeText(content, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
 
     fun loadSettings(): ReaderSettings {
         val themeName = prefs.getString("theme", ReaderTheme.BUETTEN.name)
@@ -69,7 +104,8 @@ class LibraryRepository(context: Context) {
         }
 
         return runCatching {
-            val arr = JSONArray(booksFile.readText(Charsets.UTF_8))
+            val raw = readBoundedJsonText(booksFile) ?: return emptyList()
+            val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
@@ -84,13 +120,14 @@ class LibraryRepository(context: Context) {
     fun saveBooks(books: List<Book>) {
         val arr = JSONArray()
         books.forEach { arr.put(serializeBook(it)) }
-        booksFile.writeText(arr.toString(), Charsets.UTF_8)
+        writeAtomicText(booksFile, arr.toString())
     }
 
     fun loadBookmarks(): List<Bookmark> {
         if (!bookmarksFile.exists()) return emptyList()
         return runCatching {
-            val arr = JSONArray(bookmarksFile.readText(Charsets.UTF_8))
+            val raw = readBoundedJsonText(bookmarksFile) ?: return emptyList()
+            val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
@@ -129,13 +166,14 @@ class LibraryRepository(context: Context) {
                 }
             )
         }
-        bookmarksFile.writeText(arr.toString(), Charsets.UTF_8)
+        writeAtomicText(bookmarksFile, arr.toString())
     }
 
     fun loadAnnotations(): List<Annotation> {
         if (!annotationsFile.exists()) return emptyList()
         return runCatching {
-            val arr = JSONArray(annotationsFile.readText(Charsets.UTF_8))
+            val raw = readBoundedJsonText(annotationsFile) ?: return emptyList()
+            val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
@@ -180,7 +218,7 @@ class LibraryRepository(context: Context) {
                 }
             )
         }
-        annotationsFile.writeText(arr.toString(), Charsets.UTF_8)
+        writeAtomicText(annotationsFile, arr.toString())
     }
 
     private fun serializeBook(book: Book): JSONObject {
@@ -276,8 +314,8 @@ class LibraryRepository(context: Context) {
             language = obj.optString("language", "Deutsch"),
             category = obj.optString("category", "Buch"),
             description = obj.optString("description", ""),
-            coverAsset = obj.optString("coverAsset").takeIf { it.isNotBlank() },
-            coverFilePath = obj.optString("coverFilePath").takeIf { it.isNotBlank() },
+            coverAsset = obj.optString("coverAsset").takeIf { it.isNotBlank() && it.startsWith("covers/") && !it.contains("..") },
+            coverFilePath = obj.optString("coverFilePath").takeIf { isConfinedCoverPath(it) },
             format = runCatching {
                 BookFormat.valueOf(obj.optString("format", BookFormat.KLASSIKER.name))
             }.getOrDefault(BookFormat.KLASSIKER),

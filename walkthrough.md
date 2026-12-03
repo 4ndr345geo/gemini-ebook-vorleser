@@ -1,93 +1,98 @@
 # Security Summary
 
-**Reviewed Files**: 16
-**Issues Resolved**: 8
+**Reviewed Files**: 26
+**Issues Resolved**: 13
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
 |---|---|---|---|---|---|---|
-| Untrusted Data URLs in EPUB Metadata | `src/utils/epubParser.ts` | 109 | Declared `media-type` values from an imported EPUB `content.opf` were interpolated directly into a `data:` cover URL without checking against a safe raster image allowlist. | Medium | Fixed | Added `getSafeImageMimeType` and `isSafeImageSrc` to permit only `image/jpeg`, `image/png`, `image/gif`, and `image/webp` base64 data URLs and block SVG/HTML payloads. |
-| Unbounded File, Archive & Image Parsing | `src/utils/epubParser.ts` | 4 | Imported `.epub`, `.html`, `.txt`, and `.md` files had no file size cap, ZIP entry limit, pre-decompression image size check, or extracted text ceiling, risking memory exhaustion. | Medium | Fixed | Enforced a 50 MB upload cap, a 1,500-entry ZIP limit, pre- and post-decompression 5 MB per-image limits (`readSafeImageDataUrl`), and a 15M-character total text ceiling. |
-| Deeply Nested DOM & Malformed URI Crashes | `src/utils/epubParser.ts` | 8 | Deeply nested HTML/XHTML chapters or malformed percent-encoded internal EPUB paths could trigger recursion exhaustion or unhandled `URIError` exceptions. | Low | Fixed | Added `MAX_DOM_DEPTH` (64), `MAX_BLOCKS_PER_CHAPTER` (5,000), and `safeDecodeURIComponent` around ZIP archive path lookups. |
-| Unchecked Stored Settings | `src/utils/storage.ts` | 28 | `loadReaderSettings` spread parsed `localStorage` JSON directly onto defaults without validating enum values or clamping numeric ranges. | Low | Fixed | Added `sanitizeReaderSettings` to validate themes, font families, layout modes, and clamp numeric settings such as `fontSize` and `speechRate`. |
-| Unvalidated IndexedDB Records | `src/utils/storage.ts` | 89 | `getAllBooks`, `getAllBookmarks`, and `getAllAnnotations` assumed every stored IndexedDB entry matched the expected schema. | Low | Fixed | Added structural type guards filtering out malformed or corrupted book, bookmark, and annotation records before sorting or rendering. |
-| Unvalidated Image Source Rendering | `src/components/BookCover.tsx` / `src/components/ReaderParagraph.tsx` | 12 / 127 | Stored `coverUrl` and embedded chapter `imageUrl` values were passed to `<img>` `src` attributes without verifying the URL scheme. | Low | Fixed | Enforced `isSafeImageSrc` checks before rendering any `<img>` element from parsed book records. |
-| Overbroad GitHub Workflow Permissions & Version Input | `.github/workflows/build-android-apk.yml` | 11 | The Android APK workflow lacked an explicit minimal `permissions` block and did not strictly validate `package.json` `version` formatting before passing `APP_VERSION` into file paths. | Low | Fixed | Restricted workflow token permissions to `contents: read` and enforced strict `^\d+\.\d+\.\d+$` validation on `APP_VERSION`. |
-| Build-Time Dependency Advisory | `package.json` | 36 | `bun audit` reported 3 moderate build-time advisories in transitive devDependencies (`vite-plugin-pwa > workbox-build > glob / minimatch`). | Low | Needs Follow-Up | Build-time only (not shipped to the browser runtime); monitor `vite-plugin-pwa` upstream releases for updated `workbox-build` dependencies. |
+| Zip-Bomb & Cumulative Archive Decompression | `android/app/src/main/java/de/folio/ebookleser/data/EpubImporter.kt` | 22 | `importEpub` buffered individual ZIP entries up to 8 MB across 1,500 files without a cumulative decompressed byte cap, allowing small compressed archives to exhaust Android heap memory. | High | Fixed | Added a 48 MB cumulative uncompressed byte ceiling (`MAX_TOTAL_UNCOMPRESSED_BYTES`) across the entire ZIP stream and skipped unused binary font/media files during import. |
+| Backtracking HTML Regex & Active-Tag Stripping | `android/app/src/main/java/de/folio/ebookleser/data/EpubImporter.kt` | 380 | Chapter extraction ran multi-line backreference regexes over large HTML strings, creating CPU backtracking risk and potentially leaving unclosed active tags before `Html.fromHtml`. | Medium | Fixed | Bounded per-chapter HTML length to 2M characters and replaced backreference regexes with a linear-time tag scanner (`stripDangerousContainers`) that discards `<script>`, `<style>`, `<nav>`, `<iframe>`, `<object>`, `<embed>`, `<svg>`, and `<noscript>` blocks. |
+| Unverified Image Bytes & Image Dimension Flood | `android/app/src/main/java/de/folio/ebookleser/data/EpubImporter.kt` | 145 | Cover bytes were written directly to internal storage based on declared manifest type/extension without verifying image headers or pixel dimensions. | Medium | Fixed | Added `isValidDecodedRasterImage` using `BitmapFactory` bounds decoding to require valid JPEG/PNG/GIF/WebP headers within `4096×4096` px before saving. |
+| Cover Path Confinement & Orphan File Cleanup | `android/app/src/main/java/de/folio/ebookleser/data/LibraryRepository.kt` | 31 | Persisted JSON accepted arbitrary `coverFilePath` strings and `onDeleteBook` left cover image files on disk after removal. | Medium | Fixed | Added canonical path confinement (`isConfinedCoverPath`) restricting cover reads and deletions strictly to `filesDir/covers/` and wired cover cleanup into `MainActivity.onDeleteBook`. |
+| Unencrypted Device Backups Enabled | `android/app/src/main/AndroidManifest.xml` | 12 | `android:allowBackup="true"` permitted unencrypted ADB/cloud extraction of stored books, bookmarks, and private margin annotations. | Medium | Fixed | Disabled device backups (`android:allowBackup="false"`). |
+| Non-Atomic JSON Writes & Unbounded File Reads | `android/app/src/main/java/de/folio/ebookleser/data/LibraryRepository.kt` | 45 | Library JSON files were overwritten in place and read without size bounds, risking silent library reset on write interruption or OOM on corrupted files. | Low | Fixed | Switched persistence to atomic `.tmp`-file rename writes (`writeAtomicText`) and bounded JSON reads to 32 MB (`MAX_PERSISTED_JSON_BYTES`). |
+| Unfiltered `ACTION_VIEW` URI Schemes | `android/app/src/main/java/de/folio/ebookleser/MainActivity.kt` | 47 | Incoming `ACTION_VIEW` intents forwarded any URI directly to the importer without validating the URI scheme. | Low | Fixed | Restricted incoming intents to `content://` and `file://` schemes only. |
+| Explicit XML External Entity Prevention | `android/app/src/main/java/de/folio/ebookleser/data/EpubImporter.kt` | 290 | OPF and container XML parsing relied on default pull-parser settings without explicitly disabling `DOCDECL` processing. | Low | Fixed | Added `newSafeXmlPullParser` explicitly disabling `FEATURE_PROCESS_DOCDECL`. |
+| Untrusted Data URLs in Web EPUB Metadata | `src/utils/epubParser.ts` | 109 | Declared `media-type` values from imported EPUB `content.opf` were interpolated into `data:` cover URLs without an allowlist. | Medium | Fixed | Added `getSafeImageMimeType` and `isSafeImageSrc` to allow only JPEG, PNG, GIF, and WebP base64 images. |
+| Unbounded File, Archive & Image Parsing (Web) | `src/utils/epubParser.ts` | 4 | Imported `.epub`, `.html`, `.txt`, and `.md` files had no upload cap, ZIP entry cap, or image decompression limits. | Medium | Fixed | Enforced 50 MB file size cap, 1,500 ZIP entry cap, 5 MB image limits (`readSafeImageDataUrl`), 64-level DOM depth cap, and 15M-character text ceiling. |
+| Unvalidated IndexedDB & Storage Records (Web) | `src/utils/storage.ts` | 28 | Stored settings and IndexedDB book/bookmark/annotation entries were read without schema or range validation. | Low | Fixed | Added `sanitizeReaderSettings` and structural record filters across `getAllBooks`, `getAllBookmarks`, and `getAllAnnotations`. |
+| Overbroad Workflow Permissions & Version Input | `.github/workflows/build-android-apk.yml` | 11 | The APK workflow lacked minimal token permissions and strict semver validation before constructing build paths. | Low | Fixed | Restricted job token permissions to `contents: read` and validated `APP_VERSION` against `^\d+\.\d+\.\d+$`. |
+| Build-Time Dependency Advisory | `package.json` | 38 | `bun audit` reported 3 moderate build-time advisories in transitive devDependencies (`vite-plugin-pwa > workbox-build > glob / minimatch`). | Low | Needs Follow-Up | Affects build-time tooling only (not shipped in runtime browser code or Android Kotlin APK); update `vite-plugin-pwa` when an upstream `workbox-build` release bumps those dependencies. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
 |---|---|---|
-| Safe Prose Rendering | `src/components/ReaderParagraph.tsx` | All parsed EPUB, HTML, and Markdown text is rendered through React JSX text bindings (`<span>`, `<em>`, `<strong>`), never via `innerHTML` or `dangerouslySetInnerHTML`. |
-| Active Tag Filtering | `src/utils/epubParser.ts` | `<script>`, `<style>`, `<nav>`, `<iframe>`, `<object>`, and `<embed>` nodes are discarded during DOM traversal before blocks are created. |
-| Archive Path Resolution | `src/utils/epubParser.ts` | `resolvePath` strips control characters, query strings, and fragments, normalizes `..` segments cleanly inside the ZIP archive, and never fetches external `http(s)` URLs from EPUB markup. |
-| Control Character Hygiene | `src/utils/epubParser.ts` | `stripControlChars` removes non-printable control bytes from imported titles, authors, captions, and body text. |
-| Secret & Key Isolation | `.env.example` | No private API keys, tokens, or credentials exist in client-side source code. |
+| Native Compose Rendering | `android/app/src/main/java/de/folio/ebookleser/ui/ReaderScreen.kt` | All book prose, notes, and metadata render inside Jetpack Compose `Text` composables without any embedded WebView or HTML/JS runtime. |
+| Safe React JSX Rendering | `src/components/ReaderParagraph.tsx` | All parsed web reader content renders through React JSX text nodes, never via `innerHTML` or `dangerouslySetInnerHTML`. |
+| Android 11+ TTS Scoping | `android/app/src/main/AndroidManifest.xml` | Package visibility is limited strictly to `android.intent.action.TTS_SERVICE` via `<queries>`. |
+| Secret & Key Isolation | `.env.example` | No API keys, tokens, or private credentials are embedded in Android or Web client code. |
+| Path Normalization Inside Archives | `android/app/src/main/java/de/folio/ebookleser/data/EpubImporter.kt` | `resolvePath` strips control bytes, URL fragments/queries, safely percent-decodes paths, normalizes `..` segments inside the in-memory ZIP map, and never performs network requests from EPUB markup. |
 
 ## PoC Verification
 
-### Untrusted EPUB Cover Media-Type Injection
+### Android EPUB Zip-Bomb Heap Exhaustion
 #### Summary
 | Field | Value |
 |---|---|
-| Issue Type | Unsafe `data:` URL Construction from Untrusted Archive Metadata |
+| Issue Type | Unbounded Cumulative Archive Decompression |
+| Impact | High |
+| Affected File | `android/app/src/main/java/de/folio/ebookleser/data/EpubImporter.kt:138` |
+| Test Scenario | Import a specially crafted 2 MB `.epub` archive containing 300 compressed entries that each inflate to 7 MB (~2.1 GB total). |
+
+#### How It Was Fixed
+`importEpub` now tracks cumulative decompressed bytes across the archive (`totalUncompressedBytes`) against a strict 48 MB limit (`MAX_TOTAL_UNCOMPRESSED_BYTES`), caps each entry read to the smaller of 8 MB or the remaining global budget, and skips binary font/media files before buffering.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Malicious `.epub` enters `EpubImporter.importFromUri` and starts streaming via `ZipInputStream`. | First ~6 inflated entries consume 42 MB of the 48 MB cumulative budget |
+| 2 | Entry 7 computes `remainingBudget = 6 MB` (`MAX_TOTAL_UNCOMPRESSED_BYTES - totalUncompressedBytes`) at `EpubImporter.kt:162`. | `readZipEntryBounded` returns `null` as soon as the 7 MB entry exceeds 6 MB |
+| 3 | Importer throws `IllegalArgumentException` and surfaces a clean error banner in `LibraryScreen`. | **Handled Safely** |
+
+#### Conclusion
+**Fix Verified** - Compressed EPUB archives cannot allocate unbounded memory beyond 48 MB total on Android.
+
+### Malicious HTML Active Tags & Backtracking Exhaustion (Android)
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Regex Backtracking & Unclosed Active Container Leakage |
 | Impact | Medium |
-| Affected File | `src/utils/epubParser.ts:541` |
-| Test Scenario | Import an `.epub` whose `content.opf` manifest sets `media-type="image/svg+xml"` or `media-type="text/html"` on the cover item. |
+| Affected File | `android/app/src/main/java/de/folio/ebookleser/data/EpubImporter.kt:380` |
+| Test Scenario | Import a chapter containing unclosed `<script>alert(1)` markup or thousands of nested `<div>` blocks totaling 5 MB. |
 
 #### How It Was Fixed
-`getSafeImageMimeType` only accepts `image/jpeg`, `image/png`, `image/gif`, and `image/webp`, and `isSafeImageSrc` verifies the resulting base64 `data:` URL format before storing or rendering it.
+`extractBlocksFromHtml` caps per-chapter input at 2M characters and invokes the single-pass `stripDangerousContainers` scanner, which removes blocked container tags (`script`, `style`, `nav`, `iframe`, `object`, `embed`, `svg`, `noscript`) in linear `O(n)` time before extracting blocks via non-backtracking `indexOf` scans.
 
 #### Step-by-Step Trace
 | Step | What Happens in the Code | Outcome |
 |---|---|---|
-| 1 | Malicious `.epub` manifest declares `media-type="text/html"` for its cover item. | Metadata enters `parseEpubFile` |
-| 2 | `getSafeImageMimeType(coverPath, coverInfo.mediaType)` checks `SAFE_IMAGE_MIMES` and returns `null` when neither the MIME type nor file extension is a safe raster image. | Rejected before URL assembly |
-| 3 | `BookCover.tsx` and `ReaderParagraph.tsx` also verify `isSafeImageSrc` before rendering any `<img>` element. | **Handled Safely** |
+| 1 | Crafted 5 MB chapter enters `extractBlocksFromHtml` and is sliced via `rawHtml.take(MAX_CHAPTER_HTML_CHARS)`. | Input length capped in `O(1)` |
+| 2 | `stripDangerousContainers` encounters `<script>` and sets `activeBlockedTag = "script"`, discarding trailing unclosed script payload in a single linear pass. | Active content stripped without regex backtracking |
+| 3 | Extracted blocks contain only plain text passed into Jetpack Compose `Text`. | **Handled Safely** |
 
 #### Conclusion
-**Fix Verified** - Untrusted EPUB files cannot smuggle active HTML or SVG payloads into cover or chapter image URLs.
+**Fix Verified** - Neither regex CPU exhaustion nor script/style text leakage can occur during Android chapter import.
 
-### Oversized Upload, Deeply Nested DOM & Zip-Bomb Exhaustion
+### Cover File Path Escape & Invalid Image Bytes (Android)
 #### Summary
 | Field | Value |
 |---|---|
-| Issue Type | Unbounded Archive Decompression & Recursive DOM Traversal |
+| Issue Type | Unconfined File Path & Unvalidated Binary Write |
 | Impact | Medium |
-| Affected File | `src/utils/epubParser.ts:4` |
-| Test Scenario | Drop a 60 MB file, an `.epub` ZIP containing >1,500 entries, or a chapter with 500 nested `<div>` elements and a malformed `%ZZ` image path. |
+| Affected File | `android/app/src/main/java/de/folio/ebookleser/data/LibraryRepository.kt:31` |
+| Test Scenario | Supply a non-image binary disguised as `cover.jpg` in an EPUB, or tamper persisted `books_v1.json` with `coverFilePath: "/data/data/de.folio.ebookleser/files/books_v1.json"`. |
 
 #### How It Was Fixed
-`parseBookFile` rejects files above 50 MB upfront; `parseEpubFile` aborts above 1,500 ZIP entries or 15M characters; `extractBlocksFromHtml` stops recursion past `MAX_DOM_DEPTH` (64) and caps chapters at 5,000 blocks; `safeDecodeURIComponent` catches malformed URI sequences.
+`EpubImporter` validates image headers and pixel bounds (`1..4096`) via `BitmapFactory` before writing any bytes to `filesDir/covers/`, while `LibraryRepository.isConfinedCoverPath` canonicalizes paths and rejects any `coverFilePath` outside `filesDir/covers/` on both load and delete.
 
 #### Step-by-Step Trace
 | Step | What Happens in the Code | Outcome |
 |---|---|---|
-| 1 | Oversized archive or deeply nested HTML chapter with malformed path `%ZZ` enters `parseBookFile`. | Size and entry checks run first |
-| 2 | `file.size > MAX_UPLOAD_BYTES` or `entryCount > MAX_ZIP_ENTRIES` aborts immediately; otherwise `processNode` halts recursion at `depth > 64` and `safeDecodeURIComponent` falls back without throwing. | Parsing bounded safely |
-| 3 | UI catches any validation error and displays a readable message in `LibraryView`. | **Handled Safely** |
+| 1 | Fake `cover.jpg` payload enters `isValidDecodedRasterImage` (`EpubImporter.kt:131`). | `BitmapFactory.decodeByteArray` returns `outWidth = -1`; write is skipped |
+| 2 | Tampered `coverFilePath` enters `LibraryRepository.parseBook` (`LibraryRepository.kt:308`). | `isConfinedCoverPath` confirms canonical path does not start with `<filesDir>/covers/` and drops it to `null` |
+| 3 | Deleting a book removes only verified cover files inside `filesDir/covers/`. | **Handled Safely** |
 
 #### Conclusion
-**Fix Verified** - Browser memory exhaustion, stack overflow from nested HTML, and malformed URI exceptions during import are blocked.
-
-### Workflow Version Injection & Token Scope Hardening
-#### Summary
-| Field | Value |
-|---|---|
-| Issue Type | Unvalidated Version String in CI Filename & Broad Default Job Permissions |
-| Impact | Low |
-| Affected File | `.github/workflows/build-android-apk.yml:11` |
-| Test Scenario | Trigger the workflow if `package.json` `version` were modified to contain shell/path metacharacters such as `1.2.1;rm` or `../../evil`. |
-
-#### How It Was Fixed
-The job explicitly restricts `permissions` to `contents: read`, and the version step validates `package.json`'s `version` against `/^\d+\.\d+\.\d+$/` before exporting `APP_VERSION`.
-
-#### Step-by-Step Trace
-| Step | What Happens in the Code | Outcome |
-|---|---|---|
-| 1 | Workflow reads `package.json` `version` in the Capacitor setup step. | Version string enters Node validator |
-| 2 | `!/^\d+\.\d+\.\d+$/.test(v)` evaluates to `true` for any non-semver or metacharacter input and exits with status `1`. | Job halts before `APP_VERSION` is exported |
-| 3 | Minimal `contents: read` token permissions ensure read-only repository scope throughout execution. | **Handled Safely** |
-
-#### Conclusion
-**Fix Verified** - Only strict `MAJOR.MINOR.PATCH` version strings can flow into Android Gradle configuration and APK artifact filenames.
+**Fix Verified** - Only validated raster images are saved under `filesDir/covers/`, and paths outside that directory can never be read or deleted.
