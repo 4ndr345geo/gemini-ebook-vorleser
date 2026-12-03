@@ -220,18 +220,30 @@ object EpubImporter {
 
         // Optional cover extraction (validated raster images only, confined inside filesDir/covers)
         var savedCoverPath: String? = null
+        var coverDiag = ""
         val coverItem = opf.coverId?.let { opf.manifest[it] }
             ?: opf.manifest.values.firstOrNull {
                 it.mediaType.startsWith("image/") && it.href.contains("cover", ignoreCase = true)
             }
-        if (coverItem != null && isAllowedRasterImage(coverItem.href, coverItem.mediaType)) {
+        if (coverItem == null) {
+            coverDiag = "kein Cover-Eintrag im OPF (coverId=${opf.coverId})"
+        } else if (!isAllowedRasterImage(coverItem.href, coverItem.mediaType)) {
+            coverDiag = "Format nicht erlaubt: ${coverItem.href} (${coverItem.mediaType})"
+        } else {
             val coverPath = resolvePath(opfDir, coverItem.href)
             val coverBytes = entries[coverPath]
-            if (coverBytes != null && isValidDecodedRasterImage(coverBytes)) {
+            if (coverBytes == null) {
+                coverDiag = "Datei nicht im Archiv gelesen: $coverPath"
+            } else if (!isValidDecodedRasterImage(coverBytes)) {
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(coverBytes, 0, coverBytes.size, o)
+                coverDiag = "Bild abgelehnt: ${coverBytes.size} B, ${o.outWidth}x${o.outHeight}, ${o.outMimeType}"
+            } else {
                 val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
                 val coverFile = File(coversDir, "cover-${UUID.randomUUID()}.img")
                 coverFile.writeBytes(coverBytes)
                 savedCoverPath = coverFile.absolutePath
+                coverDiag = "gespeichert: ${coverFile.length()} B, existiert=${coverFile.exists()}, $coverPath"
             }
         }
 
@@ -283,7 +295,9 @@ object EpubImporter {
             author = author,
             language = language,
             category = "EPUB-Ausgabe",
-            description = opf.description?.takeIf { it.isNotBlank() } ?: fallbackDesc,
+            description = (opf.description?.takeIf { it.isNotBlank() } ?: fallbackDesc) + "
+
+[Cover-Diagnose v${BuildConfig.VERSION_NAME}: $coverDiag]",
             coverFilePath = savedCoverPath,
             format = BookFormat.EPUB,
             chapters = chapters,

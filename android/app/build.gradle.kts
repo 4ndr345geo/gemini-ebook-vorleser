@@ -7,7 +7,7 @@ plugins {
 
 val appVersionName = (project.findProperty("appVersion") as String?)?.takeIf {
     Regex("^\\d+\\.\\d+\\.\\d+$").matches(it)
-} ?: "1.2.3"
+} ?: "1.2.4"
 
 val appVersionCode = appVersionName.split(".").let { parts ->
     val major = parts.getOrNull(0)?.toIntOrNull() ?: 1
