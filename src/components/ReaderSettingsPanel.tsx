@@ -34,8 +34,8 @@ const MEASURES: { id: ReaderMeasure; label: string }[] = [
 ];
 
 const LAYOUT_MODES: { id: ReaderLayoutMode; label: string }[] = [
+  { id: 'seitenweise', label: 'Seitenweise (Wischen)' },
   { id: 'fortlaufend', label: 'Fortlaufend' },
-  { id: 'seitenweise', label: 'Seitenweise' },
 ];
 
 const FONT_SIZE_PRESETS = [

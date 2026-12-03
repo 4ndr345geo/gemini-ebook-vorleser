@@ -37,7 +37,7 @@ jobs:
       - name: Capacitor Android-Projekt erzeugen
         run: |
           APP_VERSION=$(node -e '
-            const v = String(require("./package.json").version || "1.2.1");
+            const v = String(require("./package.json").version || "1.2.2");
             if (!/^\d+\.\d+\.\d+$/.test(v)) process.exit(1);
             process.stdout.write(v);
           ')
@@ -53,13 +53,23 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: App-Version und App-Icon für Android setzen
+      - name: Android-TTS-Berechtigung, Version und App-Icon setzen
         run: |
           node -e '
             const fs = require("fs");
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let manifest = fs.readFileSync(manifestPath, "utf8");
+            if (!manifest.includes("android.intent.action.TTS_SERVICE")) {
+              manifest = manifest.replace(
+                /<application\b/,
+                "<queries>\n        <intent>\n            <action android:name=\"android.intent.action.TTS_SERVICE\" />\n        </intent>\n    </queries>\n\n    <application"
+              );
+              fs.writeFileSync(manifestPath, manifest);
+            }
+
             const file = "android/app/build.gradle";
             let content = fs.readFileSync(file, "utf8");
-            const ver = process.env.APP_VERSION || "1.2.1";
+            const ver = process.env.APP_VERSION || "1.2.2";
             const parts = ver.split(".").map((n) => parseInt(n, 10) || 0);
             const code = (parts[0] || 1) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
             content = content.replace(/versionName\s+"[^"]*"/, `versionName "${ver}"`);

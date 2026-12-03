@@ -147,15 +147,26 @@ export function ReaderView({
   const [noteText, setNoteText] = useState('');
   const [copiedFeedback, setCopiedFeedback] = useState(false);
 
-  // Pagination state (for 'seitenweise' mode)
+  // Pagination & horizontal swipe state
   const [currentPage, setCurrentPage] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [pageStride, setPageStride] = useState(0);
+  const [dragOffsetX, setDragOffsetX] = useState(0);
+  const [isDraggingPage, setIsDraggingPage] = useState(false);
 
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   const paginatedViewportRef = useRef<HTMLDivElement>(null);
   const paginatedTrackRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
+  const pendingLastPageRef = useRef(false);
+  const touchGestureRef = useRef<{
+    x: number;
+    y: number;
+    time: number;
+    lock: 'none' | 'horizontal' | 'vertical';
+  } | null>(null);
+  const suppressTapUntilRef = useRef(0);
+  const wheelCooldownRef = useRef(0);
 
   const chapter = book.chapters[chapterIndex] ?? book.chapters[0];
   const themeStyles = getThemeStyles(settings.theme);
@@ -225,7 +236,9 @@ export function ReaderView({
     } else if (scrollAreaRef.current) {
       scrollAreaRef.current.scrollTo({ top: 0 });
     }
-    setCurrentPage(0);
+    if (!pendingLastPageRef.current) {
+      setCurrentPage(0);
+    }
   }, [chapterIndex, initialBlockIndex, scrollToBlock, settings.layoutMode]);
 
   // Recalculate paginated columns when settings, chapter, or viewport size changes
@@ -236,13 +249,19 @@ export function ReaderView({
     if (!viewport || !track) return;
 
     const vw = viewport.clientWidth;
+    if (vw <= 0) return;
     const gap = 56;
     const stride = vw + gap;
     const sw = track.scrollWidth;
     const count = Math.max(1, Math.round((sw + gap) / stride));
     setPageStride(stride);
     setTotalPages(count);
-    setCurrentPage((prev) => Math.min(prev, count - 1));
+    if (pendingLastPageRef.current) {
+      pendingLastPageRef.current = false;
+      setCurrentPage(count - 1);
+    } else {
+      setCurrentPage((prev) => Math.min(prev, count - 1));
+    }
   }, [settings.layoutMode]);
 
   useEffect(() => {
@@ -262,6 +281,7 @@ export function ReaderView({
     settings.lineHeight,
     settings.fontFamily,
     settings.dropCaps,
+    speechOpen,
     chapterIndex,
     measurePagination,
   ]);
@@ -271,6 +291,7 @@ export function ReaderView({
       if (currentPage < totalPages - 1) {
         setCurrentPage((p) => p + 1);
       } else if (chapterIndex < book.chapters.length - 1) {
+        pendingLastPageRef.current = false;
         setChapterIndex((c) => c + 1);
         setCurrentPage(0);
       }
@@ -284,13 +305,136 @@ export function ReaderView({
       if (currentPage > 0) {
         setCurrentPage((p) => p - 1);
       } else if (chapterIndex > 0) {
+        pendingLastPageRef.current = true;
         setChapterIndex((c) => c - 1);
-        setCurrentPage(0);
       }
     } else if (chapterIndex > 0) {
       setChapterIndex((c) => c - 1);
     }
   }, [settings.layoutMode, currentPage, chapterIndex]);
+
+  const handleTouchStart = useCallback((e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    touchGestureRef.current = {
+      x: t.clientX,
+      y: t.clientY,
+      time: Date.now(),
+      lock: 'none',
+    };
+  }, []);
+
+  const handleTouchMove = useCallback(
+    (e: React.TouchEvent) => {
+      const gesture = touchGestureRef.current;
+      if (!gesture || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const dx = t.clientX - gesture.x;
+      const dy = t.clientY - gesture.y;
+
+      if (gesture.lock === 'none') {
+        if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+          gesture.lock = 'horizontal';
+          setIsDraggingPage(true);
+        } else if (Math.abs(dy) > 10) {
+          gesture.lock = 'vertical';
+          return;
+        } else {
+          return;
+        }
+      }
+
+      if (gesture.lock === 'horizontal') {
+        const atVeryStart =
+          settings.layoutMode === 'seitenweise'
+            ? chapterIndex === 0 && currentPage === 0
+            : chapterIndex === 0;
+        const atVeryEnd =
+          settings.layoutMode === 'seitenweise'
+            ? chapterIndex === book.chapters.length - 1 && currentPage >= totalPages - 1
+            : chapterIndex === book.chapters.length - 1;
+
+        let adjusted = dx;
+        if ((atVeryStart && dx > 0) || (atVeryEnd && dx < 0)) {
+          adjusted = dx * 0.28;
+        }
+        setDragOffsetX(adjusted);
+      }
+    },
+    [settings.layoutMode, chapterIndex, currentPage, totalPages, book.chapters.length]
+  );
+
+  const handleTouchEnd = useCallback(
+    (e: React.TouchEvent) => {
+      const gesture = touchGestureRef.current;
+      touchGestureRef.current = null;
+      setIsDraggingPage(false);
+
+      if (!gesture || gesture.lock !== 'horizontal') {
+        setDragOffsetX(0);
+        return;
+      }
+
+      const touch = e.changedTouches[0];
+      const dx = touch ? touch.clientX - gesture.x : dragOffsetX;
+      const elapsed = Math.max(1, Date.now() - gesture.time);
+      const velocity = dx / elapsed;
+
+      setDragOffsetX(0);
+      suppressTapUntilRef.current = Date.now() + 260;
+
+      if (dx < -45 || (velocity < -0.3 && dx < -18)) {
+        goToNextPageOrChapter();
+      } else if (dx > 45 || (velocity > 0.3 && dx > 18)) {
+        goToPrevPageOrChapter();
+      }
+    },
+    [dragOffsetX, goToNextPageOrChapter, goToPrevPageOrChapter]
+  );
+
+  const handleTouchCancel = useCallback(() => {
+    touchGestureRef.current = null;
+    setIsDraggingPage(false);
+    setDragOffsetX(0);
+  }, []);
+
+  const handlePaginatedWheel = useCallback(
+    (e: React.WheelEvent) => {
+      if (settings.layoutMode !== 'seitenweise') return;
+      if (Math.abs(e.deltaX) > 32 && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.4) {
+        const now = Date.now();
+        if (now - wheelCooldownRef.current < 320) return;
+        wheelCooldownRef.current = now;
+        if (e.deltaX > 0) {
+          goToNextPageOrChapter();
+        } else {
+          goToPrevPageOrChapter();
+        }
+      }
+    },
+    [settings.layoutMode, goToNextPageOrChapter, goToPrevPageOrChapter]
+  );
+
+  const handlePaginatedViewportClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (Date.now() < suppressTapUntilRef.current) return;
+      if (!window.getSelection()?.isCollapsed) return;
+      setSelectionDraft(null);
+
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, input, select, textarea, mark')) return;
+
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const relX = (e.clientX - rect.left) / rect.width;
+      if (relX < 0.16) {
+        goToPrevPageOrChapter();
+      } else if (relX > 0.84) {
+        goToNextPageOrChapter();
+      }
+    },
+    [goToPrevPageOrChapter, goToNextPageOrChapter]
+  );
 
   // Keyboard navigation
   useEffect(() => {
@@ -307,12 +451,12 @@ export function ReaderView({
         } else if (drawer !== 'none') {
           setDrawer('none');
         }
-      } else if (e.key === 'ArrowRight') {
+      } else if (e.key === 'ArrowRight' || e.key === 'PageDown') {
         if (settings.layoutMode === 'seitenweise') {
           e.preventDefault();
           goToNextPageOrChapter();
         }
-      } else if (e.key === 'ArrowLeft') {
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
         if (settings.layoutMode === 'seitenweise') {
           e.preventDefault();
           goToPrevPageOrChapter();
@@ -464,7 +608,13 @@ export function ReaderView({
   );
 
   return (
-    <div className={`min-h-screen transition-colors duration-200 ${themeStyles.page}`}>
+    <div
+      className={`${
+        settings.layoutMode === 'seitenweise'
+          ? 'h-[100dvh] flex flex-col overflow-hidden'
+          : 'min-h-screen'
+      } transition-colors duration-200 ${themeStyles.page}`}
+    >
       {/* Top Reader Chrome */}
       <header
         className={`sticky top-0 z-30 border-b backdrop-blur-sm transition-colors duration-200 ${themeStyles.bar}`}
@@ -606,9 +756,20 @@ export function ReaderView({
           onUpdateSettings={onUpdateSettings}
           onSpeakingBlockChange={(idx) => {
             setSpeakingBlockIndex(idx);
-            if (idx !== null && settings.layoutMode === 'fortlaufend') {
-              const target = articleRef.current?.querySelector(`[data-block-index="${idx}"]`);
-              target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            if (idx !== null) {
+              const target = articleRef.current?.querySelector(
+                `[data-block-index="${idx}"]`
+              ) as HTMLElement | null;
+              if (!target) return;
+              if (settings.layoutMode === 'fortlaufend') {
+                target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              } else if (pageStride > 0) {
+                const targetPage = Math.max(
+                  0,
+                  Math.min(totalPages - 1, Math.floor((target.offsetLeft + 16) / pageStride))
+                );
+                setCurrentPage(targetPage);
+              }
             }
           }}
           onRequestNextChapter={() => {
@@ -728,12 +889,21 @@ export function ReaderView({
         <div
           ref={scrollAreaRef}
           onMouseUp={handleMouseUp}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchCancel}
           onClick={() => {
             if (window.getSelection()?.isCollapsed) {
               setSelectionDraft(null);
             }
           }}
-          className="mx-auto px-6 py-12 sm:py-16"
+          style={{
+            transform: dragOffsetX ? `translateX(${dragOffsetX * 0.45}px)` : undefined,
+            transition: isDraggingPage ? 'none' : 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
+            touchAction: 'pan-y',
+          }}
+          className="mx-auto px-6 py-12 sm:py-16 overflow-x-hidden"
         >
           <article
             ref={articleRef}
@@ -797,9 +967,18 @@ export function ReaderView({
                 <span>Vorheriges Kapitel</span>
               </button>
 
-              <span className={`font-mono-num text-xs ${themeStyles.muted}`}>
-                {overallProgress} % gelesen · ca. {remainingMinutes} Min. verbleibend
-              </span>
+              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-center">
+                <span className={`font-mono-num text-xs ${themeStyles.muted}`}>
+                  {overallProgress} % gelesen · ca. {remainingMinutes} Min. verbleibend
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ ...settings, layoutMode: 'seitenweise' })}
+                  className="text-xs font-medium text-[#9A3412] hover:underline cursor-pointer"
+                >
+                  Seitenweise wischen
+                </button>
+              </div>
 
               {chapterIndex < book.chapters.length - 1 ? (
                 <button
@@ -823,47 +1002,53 @@ export function ReaderView({
           </article>
         </div>
       ) : (
-        /* Paginated Book Mode ('seitenweise') */
+        /* Paginated Book Mode ('seitenweise') with horizontal swipe & slide */
         <div
           onMouseUp={handleMouseUp}
-          onClick={() => {
-            if (window.getSelection()?.isCollapsed) {
-              setSelectionDraft(null);
-            }
-          }}
-          className="mx-auto flex h-[calc(100vh-55px)] max-w-[1160px] flex-col justify-between px-6 sm:px-10 py-6"
+          className="mx-auto flex w-full flex-1 min-h-0 max-w-[1160px] flex-col justify-between px-4 sm:px-10 py-4 sm:py-6 select-text"
         >
-          <div className="relative flex-1 overflow-hidden">
+          <div className="relative flex-1 min-h-0 overflow-hidden">
             {/* Click edge affordances */}
             <button
               type="button"
               aria-label="Vorherige Seite"
               onClick={goToPrevPageOrChapter}
               disabled={chapterIndex === 0 && currentPage === 0}
-              className="hidden md:flex absolute inset-y-0 -left-8 z-10 w-8 items-center justify-center opacity-40 hover:opacity-100 disabled:opacity-10 cursor-pointer"
+              className="hidden sm:flex absolute inset-y-0 -left-9 z-10 w-9 items-center justify-center opacity-45 hover:opacity-100 disabled:opacity-10 cursor-pointer"
             >
               <ChevronLeft className="h-5 w-5" />
             </button>
 
             <div
               ref={paginatedViewportRef}
+              onTouchStart={handleTouchStart}
+              onTouchMove={handleTouchMove}
+              onTouchEnd={handleTouchEnd}
+              onTouchCancel={handleTouchCancel}
+              onWheel={handlePaginatedWheel}
+              onClick={handlePaginatedViewportClick}
+              style={{ touchAction: 'pan-y' }}
               className="h-full w-full overflow-hidden"
             >
               <div
                 ref={paginatedTrackRef}
                 style={{
                   height: '100%',
-                  columnWidth: pageStride ? `${pageStride - 56}px` : '440px',
+                  width: '100%',
+                  columnWidth: pageStride ? `${pageStride - 56}px` : '100%',
                   columnGap: '56px',
                   columnFill: 'auto',
-                  transform: `translateX(-${currentPage * pageStride}px)`,
-                  transition: 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
+                  transform: `translateX(${-currentPage * pageStride + dragOffsetX}px)`,
+                  transition: isDraggingPage
+                    ? 'none'
+                    : 'transform 240ms cubic-bezier(0.16, 1, 0.3, 1)',
                   fontSize: `${settings.fontSize}px`,
                   lineHeight: settings.lineHeight,
+                  willChange: 'transform',
                 }}
                 className={getFontClass(settings.fontFamily)}
               >
-                <article ref={articleRef}>
+                <article ref={articleRef} className="break-words">
                   <header className={`mb-6 pb-4 border-b ${themeStyles.border}`}>
                     <p
                       className={`font-sans text-[11px] tracking-[0.15em] uppercase ${themeStyles.muted}`}
@@ -898,7 +1083,7 @@ export function ReaderView({
               aria-label="Nächste Seite"
               onClick={goToNextPageOrChapter}
               disabled={chapterIndex === book.chapters.length - 1 && currentPage >= totalPages - 1}
-              className="hidden md:flex absolute inset-y-0 -right-8 z-10 w-8 items-center justify-center opacity-40 hover:opacity-100 disabled:opacity-10 cursor-pointer"
+              className="hidden sm:flex absolute inset-y-0 -right-9 z-10 w-9 items-center justify-center opacity-45 hover:opacity-100 disabled:opacity-10 cursor-pointer"
             >
               <ChevronRight className="h-5 w-5" />
             </button>
@@ -906,19 +1091,19 @@ export function ReaderView({
 
           {/* Paginated Footer */}
           <footer
-            className={`mt-4 pt-3 border-t ${themeStyles.border} flex items-center justify-between text-xs ${themeStyles.muted}`}
+            className={`mt-3 pt-2 border-t ${themeStyles.border} flex items-center justify-between text-xs ${themeStyles.muted}`}
           >
             <button
               type="button"
               onClick={goToPrevPageOrChapter}
               disabled={chapterIndex === 0 && currentPage === 0}
-              className="inline-flex items-center gap-1 disabled:opacity-30 cursor-pointer"
+              className="min-h-[44px] px-2 inline-flex items-center gap-1 disabled:opacity-30 cursor-pointer"
             >
-              <ChevronLeft className="h-3.5 w-3.5" />
+              <ChevronLeft className="h-4 w-4" />
               <span>Zurück</span>
             </button>
 
-            <span className="font-mono-num">
+            <span className="font-mono-num text-center">
               Seite {currentPage + 1} von {totalPages} · {overallProgress} %
             </span>
 
@@ -926,10 +1111,10 @@ export function ReaderView({
               type="button"
               onClick={goToNextPageOrChapter}
               disabled={chapterIndex === book.chapters.length - 1 && currentPage >= totalPages - 1}
-              className="inline-flex items-center gap-1 disabled:opacity-30 cursor-pointer"
+              className="min-h-[44px] px-2 inline-flex items-center gap-1 disabled:opacity-30 cursor-pointer"
             >
               <span>Weiter</span>
-              <ChevronRight className="h-3.5 w-3.5" />
+              <ChevronRight className="h-4 w-4" />
             </button>
           </footer>
         </div>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pause,
   Play,
+  RefreshCw,
   SkipBack,
   SkipForward,
   Square,
@@ -10,6 +11,16 @@ import {
   X,
 } from 'lucide-react';
 import type { Chapter, ReaderSettings } from '../types/ebook';
+import {
+  isNativeSpeechPlatform,
+  isSpeechSupported,
+  loadAvailableVoices,
+  openDeviceTtsSettings,
+  speakTextChunk,
+  splitIntoSpeechChunks,
+  stopSpeech,
+  type SpeechVoiceOption,
+} from '../utils/speechEngine';
 
 interface SpeechPlayerBarProps {
   chapter: Chapter;
@@ -59,11 +70,15 @@ export function SpeechPlayerBar({
   onRequestNextChapter,
   onClose,
 }: SpeechPlayerBarProps) {
-  const isSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
+  const supported = isSpeechSupported();
+  const isNative = isNativeSpeechPlatform();
 
-  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [voices, setVoices] = useState<SpeechVoiceOption[]>([]);
+  const [voicesLoaded, setVoicesLoaded] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [isTestingVoice, setIsTestingVoice] = useState(false);
+  const [speechError, setSpeechError] = useState<string | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(
     settings.speechDurationMinutes > 0 ? settings.speechDurationMinutes * 60 : null
@@ -72,7 +87,12 @@ export function SpeechPlayerBar({
 
   const playbackSessionRef = useRef(0);
   const isPlayingRef = useRef(false);
+  const isPausedRef = useRef(false);
+  const blockCursorRef = useRef(0);
+  const chunkCursorRef = useRef(0);
+
   isPlayingRef.current = isPlaying;
+  isPausedRef.current = isPaused;
 
   // Extract speakable blocks in this chapter
   const speakableBlocks = useMemo(() => {
@@ -93,59 +113,90 @@ export function SpeechPlayerBar({
     return Math.max(10, Math.round((chapter.wordCount / wordsPerMin) * 60));
   }, [chapter.wordCount, settings.speechRate]);
 
-  // Load available browser/OS voices
+  const fallbackLang = useMemo(
+    () => (bookLanguage.toLowerCase().includes('engl') ? 'en-US' : 'de-DE'),
+    [bookLanguage]
+  );
+
+  // Load voices from Capacitor native TTS or Web Speech API (with retry polling for async init)
+  const refreshVoices = useCallback(async () => {
+    if (!supported) return;
+    const list = await loadAvailableVoices();
+    setVoices(list);
+    setVoicesLoaded(true);
+    return list;
+  }, [supported]);
+
   useEffect(() => {
-    if (!isSupported) return;
-    const loadVoices = () => {
-      const list = window.speechSynthesis.getVoices();
-      const sorted = [...list].sort((a, b) => {
-        const aDe = a.lang.toLowerCase().startsWith('de') ? 0 : 1;
-        const bDe = b.lang.toLowerCase().startsWith('de') ? 0 : 1;
-        if (aDe !== bDe) return aDe - bDe;
-        return a.name.localeCompare(b.name, 'de');
-      });
-      setVoices(sorted);
+    if (!supported) return;
+    let active = true;
+
+    const runLoad = async () => {
+      const list = await loadAvailableVoices();
+      if (active) {
+        setVoices(list);
+        setVoicesLoaded(true);
+      }
+      return list.length;
     };
 
-    loadVoices();
-    window.speechSynthesis.addEventListener('voiceschanged', loadVoices);
+    runLoad();
+
+    // Retry briefly for Android TTS OnInitListener or browsers populating voices asynchronously
+    const retryTimers = [350, 900, 1800, 3000].map((delay) =>
+      window.setTimeout(() => {
+        if (active) {
+          runLoad();
+        }
+      }, delay)
+    );
+
+    const handleVoicesChanged = () => {
+      if (active) runLoad();
+    };
+
+    if (!isNative && 'speechSynthesis' in window) {
+      window.speechSynthesis.addEventListener('voiceschanged', handleVoicesChanged);
+    }
+
     return () => {
-      window.speechSynthesis.removeEventListener('voiceschanged', loadVoices);
+      active = false;
+      retryTimers.forEach((t) => window.clearTimeout(t));
+      if (!isNative && 'speechSynthesis' in window) {
+        window.speechSynthesis.removeEventListener('voiceschanged', handleVoicesChanged);
+      }
     };
-  }, [isSupported]);
+  }, [supported, isNative]);
 
-  // Pick default voice matching book language if none selected yet
-  const selectedVoice = useMemo(() => {
+  // Pick selected voice or best matching language voice
+  const selectedVoice = useMemo<SpeechVoiceOption | null>(() => {
     if (voices.length === 0) return null;
     if (settings.speechVoiceURI) {
-      const match = voices.find((v) => v.voiceURI === settings.speechVoiceURI);
+      const match = voices.find((v) => v.id === settings.speechVoiceURI);
       if (match) return match;
     }
-    const wantDe = bookLanguage.toLowerCase().includes('deutsch');
+    const wantDe = !bookLanguage.toLowerCase().includes('engl');
     const langPrefix = wantDe ? 'de' : 'en';
     return voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix)) ?? voices[0];
   }, [voices, settings.speechVoiceURI, bookLanguage]);
 
   const stopSynthesis = useCallback(() => {
     playbackSessionRef.current += 1;
-    if (isSupported) {
-      window.speechSynthesis.cancel();
-    }
+    stopSpeech().catch(() => {});
     setIsPlaying(false);
     setIsPaused(false);
+    setIsTestingVoice(false);
     onSpeakingBlockChange(null);
-  }, [isSupported, onSpeakingBlockChange]);
+  }, [onSpeakingBlockChange]);
 
   // Stop speech cleanly on unmount
   useEffect(() => {
     return () => {
       playbackSessionRef.current += 1;
-      if (isSupported) {
-        window.speechSynthesis.cancel();
-      }
+      stopSpeech().catch(() => {});
       onSpeakingBlockChange(null);
     };
-  }, [isSupported, onSpeakingBlockChange]);
+  }, [onSpeakingBlockChange]);
 
   // Countdown sleep timer while playing
   useEffect(() => {
@@ -170,61 +221,100 @@ export function SpeechPlayerBar({
     return () => window.clearInterval(timer);
   }, [isPlaying, isPaused, remainingSeconds, stopSynthesis]);
 
-  const speakFromIndex = useCallback(
-    (startIdx: number) => {
-      if (!isSupported || speakableBlocks.length === 0) return;
-      if (startIdx >= speakableBlocks.length) {
-        if (chapterIndex < totalChapters - 1) {
-          onRequestNextChapter();
-        } else {
-          stopSynthesis();
-        }
-        return;
+  const speakFromPosition = useCallback(
+    async (
+      startBlockIdx: number,
+      startChunkIdx = 0,
+      overrideParams?: {
+        voice?: SpeechVoiceOption | null;
+        rate?: number;
+        pitch?: number;
       }
+    ) => {
+      if (!supported || speakableBlocks.length === 0) return;
 
       const session = ++playbackSessionRef.current;
-      window.speechSynthesis.cancel();
-
-      const item = speakableBlocks[startIdx];
-      setCurrentIndex(startIdx);
+      setSpeechError(null);
+      setIsTestingVoice(false);
       setIsPlaying(true);
       setIsPaused(false);
-      onSpeakingBlockChange(item.blockIndex);
+      isPlayingRef.current = true;
+      isPausedRef.current = false;
 
-      const utterance = new SpeechSynthesisUtterance(item.text);
-      if (selectedVoice) {
-        utterance.voice = selectedVoice;
-        utterance.lang = selectedVoice.lang;
-      } else {
-        utterance.lang = 'de-DE';
+      const activeVoice = overrideParams?.voice !== undefined ? overrideParams.voice : selectedVoice;
+      const activeRate = overrideParams?.rate ?? settings.speechRate;
+      const activePitch = overrideParams?.pitch ?? settings.speechPitch;
+
+      await stopSpeech().catch(() => {});
+      if (playbackSessionRef.current !== session) return;
+
+      for (let bIdx = startBlockIdx; bIdx < speakableBlocks.length; bIdx++) {
+        if (playbackSessionRef.current !== session) return;
+
+        const item = speakableBlocks[bIdx];
+        blockCursorRef.current = bIdx;
+        setCurrentIndex(bIdx);
+        onSpeakingBlockChange(item.blockIndex);
+
+        const chunks = splitIntoSpeechChunks(item.text);
+        const firstChunk = bIdx === startBlockIdx ? Math.min(startChunkIdx, Math.max(0, chunks.length - 1)) : 0;
+
+        for (let cIdx = firstChunk; cIdx < chunks.length; cIdx++) {
+          if (playbackSessionRef.current !== session) return;
+          chunkCursorRef.current = cIdx;
+
+          try {
+            await speakTextChunk({
+              text: chunks[cIdx],
+              voice: activeVoice,
+              fallbackLang,
+              rate: activeRate,
+              pitch: activePitch,
+            });
+          } catch (err) {
+            if (playbackSessionRef.current !== session) return;
+            const msg =
+              err instanceof Error
+                ? err.message
+                : 'Die Sprachausgabe konnte nicht gestartet werden.';
+            setSpeechError(msg);
+            setIsPlaying(false);
+            setIsPaused(false);
+            onSpeakingBlockChange(null);
+            return;
+          }
+
+          if (playbackSessionRef.current !== session) return;
+        }
+
+        chunkCursorRef.current = 0;
       }
-      utterance.rate = Math.min(2.0, Math.max(0.6, settings.speechRate));
-      utterance.pitch = Math.min(1.5, Math.max(0.6, settings.speechPitch));
 
-      utterance.onend = () => {
-        if (playbackSessionRef.current !== session) return;
-        speakFromIndex(startIdx + 1);
-      };
+      if (playbackSessionRef.current !== session) return;
 
-      utterance.onerror = () => {
-        if (playbackSessionRef.current !== session) return;
+      if (chapterIndex < totalChapters - 1) {
+        blockCursorRef.current = 0;
+        chunkCursorRef.current = 0;
+        onRequestNextChapter();
+      } else {
+        blockCursorRef.current = 0;
+        chunkCursorRef.current = 0;
         setIsPlaying(false);
         setIsPaused(false);
-      };
-
-      window.speechSynthesis.speak(utterance);
+        onSpeakingBlockChange(null);
+      }
     },
     [
-      isSupported,
+      supported,
       speakableBlocks,
-      chapterIndex,
-      totalChapters,
-      onRequestNextChapter,
-      stopSynthesis,
-      onSpeakingBlockChange,
       selectedVoice,
       settings.speechRate,
       settings.speechPitch,
+      fallbackLang,
+      onSpeakingBlockChange,
+      chapterIndex,
+      totalChapters,
+      onRequestNextChapter,
     ]
   );
 
@@ -233,29 +323,73 @@ export function SpeechPlayerBar({
   useEffect(() => {
     if (prevChapterIdRef.current !== chapter.id) {
       prevChapterIdRef.current = chapter.id;
+      blockCursorRef.current = 0;
+      chunkCursorRef.current = 0;
       setCurrentIndex(0);
-      if (isPlayingRef.current) {
-        speakFromIndex(0);
+      if (isPlayingRef.current && !isPausedRef.current) {
+        speakFromPosition(0, 0);
       }
     }
-  }, [chapter.id, speakFromIndex]);
+  }, [chapter.id, speakFromPosition]);
 
-  const handlePlayPause = () => {
-    if (!isSupported) return;
+  const handlePlayPause = async () => {
+    if (!supported) return;
+
     if (!isPlaying) {
       if (remainingSeconds === 0 && settings.speechDurationMinutes > 0) {
         setRemainingSeconds(settings.speechDurationMinutes * 60);
       }
-      speakFromIndex(currentIndex);
+      await speakFromPosition(blockCursorRef.current, chunkCursorRef.current);
       return;
     }
 
     if (isPaused) {
-      window.speechSynthesis.resume();
-      setIsPaused(false);
+      await speakFromPosition(blockCursorRef.current, chunkCursorRef.current);
     } else {
-      window.speechSynthesis.pause();
+      playbackSessionRef.current += 1;
+      isPausedRef.current = true;
       setIsPaused(true);
+      await stopSpeech().catch(() => {});
+    }
+  };
+
+  const handleTestVoice = async () => {
+    if (!supported) return;
+    const session = ++playbackSessionRef.current;
+    setSpeechError(null);
+    setIsPlaying(false);
+    setIsPaused(false);
+    setIsTestingVoice(true);
+    onSpeakingBlockChange(null);
+
+    await stopSpeech().catch(() => {});
+    if (playbackSessionRef.current !== session) return;
+
+    const langToUse = selectedVoice?.lang || fallbackLang;
+    const sampleText = langToUse.toLowerCase().startsWith('en')
+      ? 'Hello, this is a voice sample from Folio.'
+      : 'Hallo, dies ist eine Leseprobe aus Folio.';
+
+    try {
+      await speakTextChunk({
+        text: sampleText,
+        voice: selectedVoice,
+        fallbackLang,
+        rate: settings.speechRate,
+        pitch: settings.speechPitch,
+      });
+    } catch (err) {
+      if (playbackSessionRef.current === session) {
+        setSpeechError(
+          err instanceof Error
+            ? err.message
+            : 'Die ausgewählte Stimme konnte nicht abgespielt werden.'
+        );
+      }
+    } finally {
+      if (playbackSessionRef.current === session) {
+        setIsTestingVoice(false);
+      }
     }
   };
 
@@ -264,10 +398,14 @@ export function SpeechPlayerBar({
     setRemainingSeconds(minutes > 0 ? minutes * 60 : null);
   };
 
-  const handleVoiceChange = (voiceURI: string) => {
-    onUpdateSettings({ ...settings, speechVoiceURI: voiceURI });
+  const handleVoiceChange = (voiceId: string) => {
+    onUpdateSettings({ ...settings, speechVoiceURI: voiceId });
+    const nextVoice = voices.find((v) => v.id === voiceId) ?? selectedVoice;
     if (isPlaying && !isPaused) {
-      window.setTimeout(() => speakFromIndex(currentIndex), 40);
+      window.setTimeout(
+        () => speakFromPosition(blockCursorRef.current, chunkCursorRef.current, { voice: nextVoice }),
+        40
+      );
     }
   };
 
@@ -275,14 +413,24 @@ export function SpeechPlayerBar({
     const nextRate = Number(Math.min(1.75, Math.max(0.75, 1.0 + rateOffset)).toFixed(2));
     onUpdateSettings({ ...settings, speechPitch: pitch, speechRate: nextRate });
     if (isPlaying && !isPaused) {
-      window.setTimeout(() => speakFromIndex(currentIndex), 40);
+      window.setTimeout(
+        () =>
+          speakFromPosition(blockCursorRef.current, chunkCursorRef.current, {
+            pitch,
+            rate: nextRate,
+          }),
+        40
+      );
     }
   };
 
   const handleRateChange = (rate: number) => {
     onUpdateSettings({ ...settings, speechRate: rate });
     if (isPlaying && !isPaused) {
-      window.setTimeout(() => speakFromIndex(currentIndex), 40);
+      window.setTimeout(
+        () => speakFromPosition(blockCursorRef.current, chunkCursorRef.current, { rate }),
+        40
+      );
     }
   };
 
@@ -305,7 +453,10 @@ export function SpeechPlayerBar({
           <div className="flex items-center gap-3">
             <Volume2 className="h-4 w-4 text-[#9A3412] shrink-0" aria-hidden="true" />
             <div>
-              <p className="text-xs font-semibold">Vorlesen</p>
+              <p className="text-xs font-semibold">
+                Vorlesen
+                {isPlaying && !isPaused ? ' · Aktiv' : isPaused ? ' · Pausiert' : ''}
+              </p>
               <p className={`font-mono-num text-[11px] ${mutedClass}`}>
                 Absatz {Math.min(currentIndex + 1, Math.max(1, speakableBlocks.length))} /{' '}
                 {Math.max(1, speakableBlocks.length)} · Kapiteldauer ca.{' '}
@@ -317,19 +468,19 @@ export function SpeechPlayerBar({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={!isSupported || currentIndex <= 0}
-              onClick={() => speakFromIndex(Math.max(0, currentIndex - 1))}
+              disabled={!supported || currentIndex <= 0}
+              onClick={() => speakFromPosition(Math.max(0, currentIndex - 1), 0)}
               aria-label="Vorheriger Absatz"
-              className={`rounded-md border p-2 disabled:opacity-35 cursor-pointer ${controlBorder}`}
+              className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-md border p-2 disabled:opacity-35 cursor-pointer ${controlBorder}`}
             >
               <SkipBack className="h-3.5 w-3.5" />
             </button>
 
             <button
               type="button"
-              disabled={!isSupported || speakableBlocks.length === 0}
+              disabled={!supported || speakableBlocks.length === 0}
               onClick={handlePlayPause}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#9A3412] px-4 py-2 text-xs font-medium text-[#FBF9F5] transition-colors hover:bg-[#7C2D12] disabled:opacity-40 whitespace-nowrap cursor-pointer"
+              className="min-h-[40px] inline-flex items-center gap-2 rounded-lg bg-[#9A3412] px-4 py-2 text-xs font-medium text-[#FBF9F5] transition-colors hover:bg-[#7C2D12] disabled:opacity-40 whitespace-nowrap cursor-pointer"
             >
               {isPlaying && !isPaused ? (
                 <>
@@ -346,20 +497,20 @@ export function SpeechPlayerBar({
 
             <button
               type="button"
-              disabled={!isSupported || currentIndex >= speakableBlocks.length - 1}
-              onClick={() => speakFromIndex(currentIndex + 1)}
+              disabled={!supported || currentIndex >= speakableBlocks.length - 1}
+              onClick={() => speakFromPosition(currentIndex + 1, 0)}
               aria-label="Nächster Absatz"
-              className={`rounded-md border p-2 disabled:opacity-35 cursor-pointer ${controlBorder}`}
+              className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-md border p-2 disabled:opacity-35 cursor-pointer ${controlBorder}`}
             >
               <SkipForward className="h-3.5 w-3.5" />
             </button>
 
-            {isPlaying && (
+            {(isPlaying || isTestingVoice) && (
               <button
                 type="button"
                 onClick={stopSynthesis}
                 aria-label="Vorlesen beenden"
-                className={`rounded-md border p-2 cursor-pointer ${controlBorder}`}
+                className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-md border p-2 cursor-pointer ${controlBorder}`}
               >
                 <Square className="h-3.5 w-3.5" />
               </button>
@@ -372,43 +523,104 @@ export function SpeechPlayerBar({
                 onClose();
               }}
               aria-label="Vorleseleiste schließen"
-              className={`ml-1 rounded-md p-2 ${mutedClass} hover:text-[#9A3412] cursor-pointer`}
+              className={`min-h-[40px] min-w-[40px] flex items-center justify-center ml-1 rounded-md p-2 ${mutedClass} hover:text-[#9A3412] cursor-pointer`}
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        {!isSupported ? (
+        {/* Status or error feedback */}
+        {speechError && (
+          <div
+            role="alert"
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#9A3412]/40 px-3 py-2 text-xs text-[#9A3412] ${inputBg}`}
+          >
+            <span>{speechError}</span>
+            {isNative && (
+              <button
+                type="button"
+                onClick={() => openDeviceTtsSettings()}
+                className="underline font-medium cursor-pointer"
+              >
+                Android-Stimmen prüfen
+              </button>
+            )}
+          </div>
+        )}
+
+        {!supported ? (
           <p className="text-xs text-[#9A3412]">
-            Sprachausgabe wird in diesem Browser leider nicht unterstützt.
+            Sprachausgabe wird auf diesem Gerät bzw. in diesem Browser leider nicht unterstützt.
           </p>
         ) : (
           <div className={`grid grid-cols-1 gap-4 border-t pt-3.5 md:grid-cols-3 ${controlBorder}`}>
             {/* Voice Selection & Tone Profiles */}
             <div className="space-y-2">
-              <label
-                htmlFor="voice-select"
-                className={`block text-[11px] font-medium tracking-wider uppercase ${mutedClass}`}
-              >
-                Stimme ({voices.length} verfügbar)
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="voice-select"
+                  className={`block text-[11px] font-medium tracking-wider uppercase ${mutedClass}`}
+                >
+                  Stimme ({voices.length} verfügbar)
+                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => refreshVoices()}
+                    aria-label="Stimmenliste neu laden"
+                    title="Stimmen neu laden"
+                    className={`inline-flex items-center gap-1 text-[11px] ${mutedClass} hover:text-[#9A3412] cursor-pointer`}
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    <span>Aktualisieren</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTestVoice}
+                    className="text-[11px] font-medium text-[#9A3412] hover:underline cursor-pointer whitespace-nowrap"
+                  >
+                    {isTestingVoice ? 'Spielt Probe…' : 'Stimme testen'}
+                  </button>
+                </div>
+              </div>
+
               <select
                 id="voice-select"
-                value={selectedVoice?.voiceURI ?? ''}
+                value={selectedVoice?.id ?? ''}
                 onChange={(e) => handleVoiceChange(e.target.value)}
-                className={`w-full rounded-md border px-2.5 py-1.5 text-xs focus:border-[#9A3412] focus:outline-none cursor-pointer ${controlBorder} ${inputBg}`}
+                className={`w-full min-h-[38px] rounded-md border px-2.5 py-1.5 text-xs focus:border-[#9A3412] focus:outline-none cursor-pointer ${controlBorder} ${inputBg}`}
               >
                 {voices.length === 0 ? (
-                  <option value="">Systemstimme (Standard)</option>
+                  <option value="">Systemstimme ({fallbackLang})</option>
                 ) : (
                   voices.map((v) => (
-                    <option key={v.voiceURI} value={v.voiceURI}>
-                      {v.name} ({v.lang})
+                    <option key={v.id} value={v.id}>
+                      {v.label}
                     </option>
                   ))
                 )}
               </select>
+
+              {voicesLoaded && voices.length === 0 && (
+                <p className={`text-[11px] leading-snug ${mutedClass}`}>
+                  {isNative ? (
+                    <>
+                      Keine Stimmenliste gemeldet. Falls kein Ton kommt, aktivieren Sie in den
+                      Android-Einstellungen „Text-in-Sprache“ (Google Sprachdienste).{' '}
+                      <button
+                        type="button"
+                        onClick={() => openDeviceTtsSettings()}
+                        className="text-[#9A3412] underline cursor-pointer"
+                      >
+                        Jetzt prüfen
+                      </button>
+                    </>
+                  ) : (
+                    'Ihr Browser meldet aktuell keine eigenen Stimmen; Folio versucht beim Start die Standard-Systemstimme zu nutzen.'
+                  )}
+                </p>
+              )}
 
               <div className="flex flex-wrap gap-1.5 pt-0.5">
                 {VOICE_PROFILES.map((profile) => {

@@ -100,7 +100,7 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   fontSize: 19,
   lineHeight: 1.75,
   measure: 'mittel',
-  layoutMode: 'fortlaufend',
+  layoutMode: 'seitenweise',
   dropCaps: true,
   speechRate: 1.0,
   speechPitch: 1.0,
