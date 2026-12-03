@@ -69,7 +69,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -1240,22 +1239,12 @@ private fun SpeechControlPanel(
                 fontSize = 11.sp,
                 color = palette.muted,
             )
-            val rateSliderState = rememberSliderState(
-                value = settings.speechRate.coerceIn(0.75f, 1.6f),
-                valueRange = 0.75f..1.6f,
-            )
-            LaunchedEffect(settings.speechRate) {
-                val clamped = settings.speechRate.coerceIn(0.75f, 1.6f)
-                if (kotlin.math.abs(rateSliderState.value - clamped) > 0.005f) {
-                    rateSliderState.value = clamped
-                }
-            }
             Slider(
-                state = rateSliderState,
+                value = settings.speechRate.coerceIn(0.75f, 1.6f),
                 onValueChange = { newRate ->
-                    rateSliderState.value = newRate
                     onUpdateSettings(settings.copy(speechRate = newRate))
                 },
+                valueRange = 0.75f..1.6f,
                 colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
                 modifier = Modifier
                     .weight(1f)
@@ -1421,22 +1410,12 @@ private fun SettingsSheetContent(
                     }
                 }
             }
-            val fontSliderState = rememberSliderState(
-                value = settings.fontSize.toFloat().coerceIn(13f, 30f),
-                valueRange = 13f..30f,
-            )
-            LaunchedEffect(settings.fontSize) {
-                val target = settings.fontSize.toFloat().coerceIn(13f, 30f)
-                if (kotlin.math.abs(fontSliderState.value - target) > 0.55f) {
-                    fontSliderState.value = target
-                }
-            }
             Slider(
-                state = fontSliderState,
+                value = settings.fontSize.toFloat().coerceIn(13f, 30f),
                 onValueChange = { newSize ->
-                    fontSliderState.value = newSize
                     onUpdateSettings(settings.copy(fontSize = newSize.roundToInt().coerceIn(13, 30)))
                 },
+                valueRange = 13f..30f,
                 colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
