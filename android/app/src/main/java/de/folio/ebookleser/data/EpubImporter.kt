@@ -1,5 +1,6 @@
 package de.folio.ebookleser.data
 
+import de.folio.ebookleser.BuildConfig
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -159,12 +160,14 @@ object EpubImporter {
         // Zentralverzeichnis statt ZipInputStream: Streaming-Zips (Data Descriptors an
         // gespeicherten Eintraegen) bringen ZipInputStream aus dem Tritt, sodass spaete
         // Eintraege wie META-INF/container.xml nie gelesen werden.
+        var tmpSize = 0L
         val tmp = File.createTempFile("epub-import", ".zip", context.cacheDir)
         try {
             (context.contentResolver.openInputStream(uri)
                 ?: throw IllegalStateException("EPUB-Archiv konnte nicht gelesen werden.")).use { input ->
                 tmp.outputStream().use { input.copyTo(it) }
             }
+            tmpSize = tmp.length()
             java.util.zip.ZipFile(tmp).use { zf ->
                 for (entry in zf.entries()) {
                     entryCount++
@@ -194,7 +197,9 @@ object EpubImporter {
         }
 
         val containerBytes = entries["META-INF/container.xml"]
-            ?: throw IllegalArgumentException("Ungültige EPUB-Datei: container.xml fehlt.")
+            ?: throw IllegalArgumentException(
+            "Ungültige EPUB-Datei: container.xml fehlt. [v${BuildConfig.VERSION_NAME}, ${entries.size} Einträge gelesen, $entryCount im Archiv, Datei ${tmpSize} B, z.B. ${entries.keys.take(3)}]"
+        )
         val opfRelPath = parseOpfPath(containerBytes.toString(Charsets.UTF_8))
             ?: throw IllegalArgumentException("Ungültige EPUB-Datei: OPF-Pfad nicht gefunden.")
         val opfPath = resolvePath("", opfRelPath)
