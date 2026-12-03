@@ -15,11 +15,6 @@ jobs:
       - name: Repository auschecken
         uses: actions/checkout@v7
 
-      - name: Node.js einrichten
-        uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-
       - name: Java JDK 21 einrichten
         uses: actions/setup-java@v6
         with:
@@ -29,12 +24,12 @@ jobs:
       - name: Android SDK einrichten
         uses: android-actions/setup-android@v4
 
-      - name: Abhängigkeiten installieren & Web-App bauen
-        run: |
-          npm install --legacy-peer-deps
-          npm run build
+      - name: Gradle einrichten
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.14.3"
 
-      - name: Capacitor Android-Projekt erzeugen
+      - name: Version, App-Icons und Buchcover für Kotlin-App vorbereiten
         run: |
           APP_VERSION=$(node -e '
             const v = String(require("./package.json").version || "1.2.2");
@@ -42,62 +37,32 @@ jobs:
             process.stdout.write(v);
           ')
           echo "APP_VERSION=$APP_VERSION" >> $GITHUB_ENV
-          npm install --legacy-peer-deps @capacitor/core@^8.0.0 @capacitor/cli@^8.0.0 @capacitor/android@^8.0.0
-          cat << 'EOF' > capacitor.config.json
-          {
-            "appId": "de.folio.ebookleser",
-            "appName": "Folio",
-            "webDir": "dist"
-          }
-          EOF
-          npx cap add android
-          npx cap sync android
 
-      - name: Android-TTS-Berechtigung, Version und App-Icon setzen
-        run: |
-          node -e '
-            const fs = require("fs");
-            const manifestPath = "android/app/src/main/AndroidManifest.xml";
-            let manifest = fs.readFileSync(manifestPath, "utf8");
-            if (!manifest.includes("android.intent.action.TTS_SERVICE")) {
-              manifest = manifest.replace(
-                /<application\b/,
-                "<queries>\n        <intent>\n            <action android:name=\"android.intent.action.TTS_SERVICE\" />\n        </intent>\n    </queries>\n\n    <application"
-              );
-              fs.writeFileSync(manifestPath, manifest);
-            }
-
-            const file = "android/app/build.gradle";
-            let content = fs.readFileSync(file, "utf8");
-            const ver = process.env.APP_VERSION || "1.2.2";
-            const parts = ver.split(".").map((n) => parseInt(n, 10) || 0);
-            const code = (parts[0] || 1) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
-            content = content.replace(/versionName\s+"[^"]*"/, `versionName "${ver}"`);
-            content = content.replace(/versionCode\s+\d+/, `versionCode ${code}`);
-            fs.writeFileSync(file, content);
-          '
-          rm -rf android/app/src/main/res/mipmap-anydpi-v26
-          for dir in android/app/src/main/res/mipmap-mdpi android/app/src/main/res/mipmap-hdpi android/app/src/main/res/mipmap-xhdpi android/app/src/main/res/mipmap-xxhdpi android/app/src/main/res/mipmap-xxxhdpi; do
-            if [ -d "$dir" ] && [ -f "public/pwa-512x512.png" ]; then
-              cp public/pwa-512x512.png "$dir/ic_launcher.png"
-              cp public/pwa-512x512.png "$dir/ic_launcher_round.png"
+          for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+            mkdir -p "android/app/src/main/res/$dir"
+            if [ -f "public/pwa-512x512.png" ]; then
+              cp public/pwa-512x512.png "android/app/src/main/res/$dir/ic_launcher.png"
+              cp public/pwa-512x512.png "android/app/src/main/res/$dir/ic_launcher_round.png"
             fi
           done
 
-      - name: Android Debug-APK bauen
+          mkdir -p android/app/src/main/assets/covers
+          if ls src/assets/images/cover_*.jpg >/dev/null 2>&1; then
+            cp src/assets/images/cover_*.jpg android/app/src/main/assets/covers/
+          fi
+
+      - name: Native Kotlin Debug-APK bauen
         working-directory: android
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug
+        run: gradle :app:assembleDebug -PappVersion=${{ env.APP_VERSION }} --no-daemon
 
       - name: APK umbenennen & als Download bereitstellen
         run: |
           mkdir -p release-apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk "release-apk/Folio-EBook-Leser-v${APP_VERSION}.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release-apk/Folio-EBook-Leser-Kotlin-v${APP_VERSION}.apk"
 
       - name: APK-Artefakt hochladen
         uses: actions/upload-artifact@v7
         with:
-          name: Folio-EBook-Leser-APK
+          name: Folio-EBook-Leser-Kotlin-APK
           path: release-apk/*.apk
           retention-days: 30
