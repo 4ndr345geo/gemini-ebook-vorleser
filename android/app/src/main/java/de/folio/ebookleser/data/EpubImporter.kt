@@ -295,9 +295,7 @@ object EpubImporter {
             author = author,
             language = language,
             category = "EPUB-Ausgabe",
-            description = (opf.description?.takeIf { it.isNotBlank() } ?: fallbackDesc) + "
-
-[Cover-Diagnose v${BuildConfig.VERSION_NAME}: $coverDiag]",
+            description = (opf.description?.takeIf { it.isNotBlank() } ?: fallbackDesc) + "\n\n[Cover-Diagnose v${BuildConfig.VERSION_NAME}: $coverDiag]",
             coverFilePath = savedCoverPath,
             format = BookFormat.EPUB,
             chapters = chapters,
