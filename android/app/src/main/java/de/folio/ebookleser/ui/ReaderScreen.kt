@@ -41,6 +41,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
@@ -53,7 +54,6 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TextFields
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,6 +69,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -319,7 +320,7 @@ fun ReaderScreen(
                     if (speechBarOpen) speechController.refreshVoices()
                 }) {
                     Icon(
-                        imageVector = Icons.Default.VolumeUp,
+                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                         contentDescription = "Vorlesen",
                         tint = if (speechBarOpen || speechController.isPlaying) palette.accent else palette.muted,
                         modifier = Modifier.size(20.dp),
@@ -1008,7 +1009,7 @@ private fun ReaderBlockItem(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun SpeechControlPanel(
     palette: FolioPalette,
@@ -1239,10 +1240,22 @@ private fun SpeechControlPanel(
                 fontSize = 11.sp,
                 color = palette.muted,
             )
-            Slider(
-                value = settings.speechRate,
-                onValueChange = { onUpdateSettings(settings.copy(speechRate = it)) },
+            val rateSliderState = rememberSliderState(
+                value = settings.speechRate.coerceIn(0.75f, 1.6f),
                 valueRange = 0.75f..1.6f,
+            )
+            LaunchedEffect(settings.speechRate) {
+                val clamped = settings.speechRate.coerceIn(0.75f, 1.6f)
+                if (kotlin.math.abs(rateSliderState.value - clamped) > 0.005f) {
+                    rateSliderState.value = clamped
+                }
+            }
+            Slider(
+                state = rateSliderState,
+                onValueChange = { newRate ->
+                    rateSliderState.value = newRate
+                    onUpdateSettings(settings.copy(speechRate = newRate))
+                },
                 colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
                 modifier = Modifier
                     .weight(1f)
@@ -1300,7 +1313,7 @@ private fun SpeechControlPanel(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsSheetContent(
     settings: ReaderSettings,
@@ -1408,10 +1421,22 @@ private fun SettingsSheetContent(
                     }
                 }
             }
-            Slider(
-                value = settings.fontSize.toFloat(),
-                onValueChange = { onUpdateSettings(settings.copy(fontSize = it.roundToInt().coerceIn(13, 30))) },
+            val fontSliderState = rememberSliderState(
+                value = settings.fontSize.toFloat().coerceIn(13f, 30f),
                 valueRange = 13f..30f,
+            )
+            LaunchedEffect(settings.fontSize) {
+                val target = settings.fontSize.toFloat().coerceIn(13f, 30f)
+                if (kotlin.math.abs(fontSliderState.value - target) > 0.55f) {
+                    fontSliderState.value = target
+                }
+            }
+            Slider(
+                state = fontSliderState,
+                onValueChange = { newSize ->
+                    fontSliderState.value = newSize
+                    onUpdateSettings(settings.copy(fontSize = newSize.roundToInt().coerceIn(13, 30)))
+                },
                 colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
